@@ -291,7 +291,7 @@ export function mountTimeline(root, handlers) {
             for (const file of branches) {
                 const option = document.createElement('option');
                 option.value = file;
-                option.textContent = displayFileName(file) + (file === state.activeFile ? ' (open)' : '');
+                option.textContent = displayFileName(file) + (file === state.openFile ? ' (open)' : '');
                 select.append(option);
             }
             select.value = chosenFile();
