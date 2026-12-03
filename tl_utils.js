@@ -1,4 +1,4 @@
-import { openCharacterChat, addOneMessage, event_types, eventSource } from '../../../../script.js';
+import { openCharacterChat, addOneMessage, event_types, eventSource, showMoreMessages } from '../../../../script.js';
 import { power_user } from '../../../power-user.js';
 import { createBranch } from '../../../bookmarks.js';
 import { getTokenCount } from '../../../tokenizers.js';
@@ -65,26 +65,33 @@ export async function navigateToMessage(chatSessionName, messageId, swipeId = -1
 
     try {
         // Find the message div matching `messageId`, making it visible if hidden.
+        // Each pass must reveal or load at least one message; otherwise give up instead of looping forever.
         let message = $(`div[mesid=${messageId}]`);
         while (!message.is(':visible')) {
             console.info(`Message ${messageId} is not visible. Looking for it...`);
+            const visibleBefore = chat.children('.mes').filter(':visible').length;
+            const loadedBefore = chat.children('.mes').length;
             if (chat.children('.mes').not(':visible').length > 0) {  // maybe hidden?
                 console.info('Timelines: Showing hidden messages.');
                 const prevHeight = chat.prop('scrollHeight');
                 chat.children('.mes').not(':visible').slice(-power_user.lazy_load).show();
                 const newHeight = chat.prop('scrollHeight');
                 chat.scrollTop(newHeight - prevHeight);
-            } else {  // maybe need to show more messages?
-                const showMoreBtn = $('#show_more_messages');
-                if (showMoreBtn.length) {
-                    console.info('Timelines: Showing more messages.');
-                    showMoreBtn.trigger('mouseup');
-                } else {  // no more hiding places
-                    console.info(`Timelines: Message ${messageId} in ${chatSessionName} not found. Cannot navigate to it.`);
-                    return;
-                }
+            } else if ($('#show_more_messages').length) {  // maybe need to load more messages?
+                console.info('Timelines: Loading more messages.');
+                await showMoreMessages();
+            } else {  // no more hiding places
+                console.info(`Timelines: Message ${messageId} in ${chatSessionName} not found. Cannot navigate to it.`);
+                return;
             }
             message = $(`div[mesid=${messageId}]`);  // search again
+            const madeProgress = chat.children('.mes').filter(':visible').length > visibleBefore
+                || chat.children('.mes').length > loadedBefore;
+            if (!message.is(':visible') && !madeProgress) {
+                console.warn(`Timelines: Could not reveal message ${messageId} in ${chatSessionName}. Stopping the search.`);
+                toastr.warning(`Couldn't scroll to message ${messageId + 1}.`, 'Timelines');
+                return;
+            }
         }
 
         if (branch) {  // Create and open a new branch at target message (and open its target swipe, if any)

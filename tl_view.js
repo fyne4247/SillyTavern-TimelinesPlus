@@ -21,6 +21,7 @@ export function mountTimeline(root, handlers) {
         /** @type {Set<string>} */
         expanded: new Set(),
         bubbleKey: null,
+        bubbleFile: null,
         zoom: 1,
         popped: false,
         showFaces: false,
@@ -277,16 +278,39 @@ export function mountTimeline(root, handlers) {
         if (dot.kind === 'end') who.textContent += ` · ${displayFileName(dot.file)} stops here`;
         const body = el('div', 'tlp-bubble-text');
         body.textContent = dot.text || dot.preview || '';
+        // A message shared by several branches: let the user pick which chat the actions apply to.
+        const branches = Array.isArray(dot.files) && dot.files.length > 1 ? dot.files : null;
+        if (!branches || !branches.includes(state.bubbleFile)) state.bubbleFile = dot.file;
+        const chosenFile = () => state.bubbleFile || dot.file;
+        let picker = null;
+        if (branches) {
+            picker = el('label', 'tlp-branch-picker');
+            const caption = el('span');
+            caption.textContent = `Branch (${branches.length}):`;
+            const select = el('select', 'text_pole');
+            for (const file of branches) {
+                const option = document.createElement('option');
+                option.value = file;
+                option.textContent = displayFileName(file) + (file === state.openFile ? ' (open)' : '');
+                select.append(option);
+            }
+            select.value = chosenFile();
+            select.addEventListener('change', () => { state.bubbleFile = select.value; });
+            select.addEventListener('click', (event) => event.stopPropagation());
+            picker.append(caption, select);
+        }
         const actions = el('div', 'tlp-actions');
-        actions.append(button('Open', () => handlers.onOpen?.(dot.file, dot.depth)));
-        actions.append(button('Fork', () => handlers.onFork?.(dot.file, dot.depth, null)));
-        actions.append(button('Edit', () => handlers.onEdit?.(dot.file, dot.depth)));
-        actions.append(button('Checkpoint', () => handlers.onCheckpoint?.(dot.file, dot.depth)));
+        actions.append(button('Open', () => handlers.onOpen?.(chosenFile(), dot.depth)));
+        actions.append(button('Fork', () => handlers.onFork?.(chosenFile(), dot.depth, null)));
+        actions.append(button('Edit', () => handlers.onEdit?.(chosenFile(), dot.depth)));
+        actions.append(button('Checkpoint', () => handlers.onCheckpoint?.(chosenFile(), dot.depth)));
         actions.append(button('Close', () => {
             state.bubbleKey = null;
             render();
         }));
-        bubble.append(who, body, actions);
+        bubble.append(who, body);
+        if (picker) bubble.append(picker);
+        bubble.append(actions);
         bubble.addEventListener('click', (event) => event.stopPropagation());
         return bubble;
     }
@@ -340,6 +364,7 @@ export function mountTimeline(root, handlers) {
             if (child && child.depthEnd - child.depthStart > 2) state.expanded.add(child.id);
         }
         state.bubbleKey = `${dot.segmentId}:${dot.depth}`;
+        state.bubbleFile = null;
         state.hover = null;
         render();
     }

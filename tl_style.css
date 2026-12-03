@@ -454,3 +454,16 @@
     .tlp-tools { gap: 2px; }
     .tlp-icon-button { width: 27px; }
 }
+
+.tlp-branch-picker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0;
+}
+
+.tlp-branch-picker select {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+}
