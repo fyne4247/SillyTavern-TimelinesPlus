@@ -6,6 +6,10 @@ An extension for timeline based navigation of ST chat histories.
 Think *Loom* [[1]](https://generative.ink/posts/loom-interface-to-the-multiverse/) [[2]](https://www.lesswrong.com/posts/bxt7uCiHam4QXrQAA/cyborgism#Appendix__Testimony_of_a_Cyborg), but built on ST's chat paradigm.
 
 
+## Design proposal
+
+[Shared storylines and sibling navigation](SHARED_STORYLINES.md) describes the planned five-message matching rule, copied memories and navigation between differently numbered chats.
+
 ## Features
 
 - A top-down tree of the current character's chats. A run of messages with no fork is one row. The same text at the same depth, in any number of files, is one row.
