@@ -1,9 +1,13 @@
 /**
  * Branch index and preset graph geometry for the timeline.
  * No SillyTavern imports, no Cytoscape, no Dagre.
- * Depth is the message index. A segment is a run of depths where the same
- * set of files still agrees on the text.
+ * `buildChart` and `layoutChart` draw shared ranges, where one range can sit at
+ * a different message index in each file.
  */
+
+import { createMatchCache, fileInfo, pairRuns, resolveRuns } from './tl_match.js';
+
+export { createMatchCache };
 
 export const GRAPH_WINDOW = 80;
 export const GRAPH_SEGMENT_LIMIT = 250;
@@ -566,165 +570,433 @@ export function graphRangeForSegment(segment, activeDepth, activeFile) {
  * @returns {{ spine: object[], forks: object[], others: string[], related: string[] }}
  */
 /**
- * Files that belong on this chat's flowchart, and files that are a different story.
- * @param {Record<string, object[]>} chats
- * @param {string|null} activeFile
- * @param {Record<string, {mainChat?: string|null}>} [metas]
- * @returns {{ related: string[], others: string[] }}
+ * Saved links and content overlaps between chats, kept as separate evidence.
+ * @param {Record<string, object[]>} source
+ * @param {string[]} names
+ * @param {Record<string, {mainChat?: string|null}>} metas
  */
-export function familyOf(chats, activeFile, metas = {}) {
-    const source = chats && typeof chats === 'object' ? chats : {};
-    const names = Object.keys(source).filter(name => Array.isArray(source[name]) && source[name].length > 0);
-    if (!activeFile || !source[activeFile]?.length) {
-        return { related: [], others: names };
-    }
+function savedLinks(source, names, metas) {
     const stemToFile = new Map(names.map(name => [displayFileName(name), name]));
+    const known = new Set(names);
     const resolveFile = (raw) => {
         if (!raw || typeof raw !== 'string') return null;
-        if (names.includes(raw)) return raw;
+        if (known.has(raw)) return raw;
         const withExt = raw.endsWith('.jsonl') ? raw : `${raw}.jsonl`;
-        if (names.includes(withExt)) return withExt;
+        if (known.has(withExt)) return withExt;
         return stemToFile.get(raw) || stemToFile.get(displayFileName(raw)) || null;
     };
-    // A shared greeting is not evidence of a fork. Follow saved links in
-    // both directions, including siblings and branches of branches.
     const links = new Map(names.map(file => [file, new Set()]));
+    /** Links that name a chat which is not loaded. */
+    const missing = [];
     for (const file of names) {
-        const targets = [metas?.[file]?.mainChat,
-            ...source[file].map(message => message?.extra?.bookmark_link)];
-        for (const target of targets) {
+        const targets = [[metas?.[file]?.mainChat, null]];
+        source[file].forEach((message, index) => {
+            const extra = message?.extra;
+            if (!extra) return;
+            targets.push([extra.bookmark_link, index]);
+            if (Array.isArray(extra.branches)) {
+                for (const branch of extra.branches) targets.push([branch, index]);
+            }
+        });
+        for (const [target, index] of targets) {
+            if (!target || typeof target !== 'string') continue;
             const other = resolveFile(target);
-            if (!other) continue;
+            if (!other) {
+                missing.push({ file, index, target });
+                continue;
+            }
+            if (other === file) continue;
             links.get(file).add(other);
             links.get(other).add(file);
         }
     }
+    return { links, missing };
+}
+
+const pairKey = (a, b) => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
+
+/**
+ * The connected family of one chat, with the evidence that connects it.
+ */
+function relate(source, activeFile, metas, options) {
+    const names = Object.keys(source).filter(name => Array.isArray(source[name]) && source[name].length > 0).sort();
+    if (!activeFile || !source[activeFile]?.length) {
+        return { names, related: [], others: names, links: new Map(), missing: [], pairs: new Map(), crowded: false };
+    }
+    const cache = options.cache || createMatchCache();
+    const infer = options.infer !== false;
+    const { links, missing } = savedLinks(source, names, metas);
+    const info = new Map(infer ? names.map(file => [file, fileInfo(cache, source[file])]) : []);
+    /** @type {Map<string, {a: string, b: string, chosen: object[], ambiguous: object[]}>} */
+    const pairs = new Map();
+    let crowded = false;
+    const compare = (x, y) => {
+        const [a, b] = x < y ? [x, y] : [y, x];
+        const key = pairKey(a, b);
+        if (!pairs.has(key)) {
+            const found = pairRuns(cache, info.get(a), info.get(b));
+            crowded = crowded || found.crowded;
+            pairs.set(key, { a, b, ...resolveRuns(found.runs) });
+        }
+        const pair = pairs.get(key);
+        return pair.chosen.length + pair.ambiguous.length > 0;
+    };
     const related = new Set([activeFile]);
     for (const file of related) {
         for (const other of links.get(file) || []) related.add(other);
+        if (!infer) continue;
+        for (const other of names) {
+            if (other !== file && compare(file, other)) related.add(other);
+        }
+    }
+    if (infer) {
+        // Every pair inside the family can share a range, whichever file led to it.
+        const members = [...related].sort();
+        for (let i = 0; i < members.length; i += 1) {
+            for (let j = i + 1; j < members.length; j += 1) compare(members[i], members[j]);
+        }
     }
     return {
+        names,
+        cache,
         related: [...related],
-        others: names.filter(name => !related.has(name)).sort(),
+        others: names.filter(name => !related.has(name)),
+        links,
+        missing: missing.filter(item => related.has(item.file)),
+        pairs,
+        crowded,
     };
 }
 
 /**
- * Top-down flowchart for one family. A run with no split is one node.
- * A file that shares the run and then stops becomes its own branch, so a
- * fork is visible on the parent even when it has no later messages.
+ * Files that belong on this chat's flowchart, and files that are a different story.
+ * @param {Record<string, object[]>} chats
+ * @param {string|null} activeFile
+ * @param {Record<string, {mainChat?: string|null}>} [metas]
+ * @param {{ cache?: object, infer?: boolean }} [options]
+ * @returns {{ related: string[], others: string[] }}
+ */
+export function familyOf(chats, activeFile, metas = {}, options = {}) {
+    const source = chats && typeof chats === 'object' ? chats : {};
+    const { related, others } = relate(source, activeFile, metas, options);
+    return { related, others };
+}
+
+/**
+ * Union-find over every (file, message) position of the family. A union is kept
+ * only while the result still reads as one ordered story for every file.
+ */
+function mergePositions(source, files, relation) {
+    const offset = new Map();
+    let total = 0;
+    for (const file of files) {
+        offset.set(file, total);
+        total += source[file].length;
+    }
+    const fileOf = new Int32Array(total);
+    files.forEach((file, n) => fileOf.fill(n, offset.get(file), offset.get(file) + source[file].length));
+    let parent = new Int32Array(total);
+    for (let i = 0; i < total; i += 1) parent[i] = i;
+    const find = (x) => {
+        while (parent[x] !== x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    };
+    const union = (x, y) => {
+        const a = find(x);
+        const b = find(y);
+        if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+    };
+
+    // Saved relationships share their opening, however short.
+    const seen = new Set();
+    const exact = new Map(files.map(file => [file, fileInfo(relation.cache, source[file]).exact]));
+    for (const start of files) {
+        if (seen.has(start)) continue;
+        const group = new Set([start]);
+        for (const file of group) {
+            for (const other of relation.links.get(file) || []) group.add(other);
+        }
+        group.forEach(file => seen.add(file));
+        const queue = [[[...group].sort(), 0]];
+        while (queue.length) {
+            const [members, depth] = queue.pop();
+            const next = new Map();
+            for (const file of members) {
+                if (depth >= source[file].length) continue;
+                const key = exact.get(file)[depth];
+                if (next.has(key)) next.get(key).push(file);
+                else next.set(key, [file]);
+            }
+            for (const same of next.values()) {
+                if (same.length < 2) continue;
+                for (const file of same) union(offset.get(same[0]) + depth, offset.get(file) + depth);
+                queue.push([same, depth + 1]);
+            }
+        }
+    }
+
+    const consistent = () => {
+        const members = new Map();
+        for (let x = 0; x < total; x += 1) {
+            const root = find(x);
+            const list = members.get(root);
+            if (!list) members.set(root, [x]);
+            else if (fileOf[list[list.length - 1]] === fileOf[x]) return false;
+            else list.push(x);
+        }
+        // Two files may share one consecutive stretch. Rejoining later would
+        // draw a route that neither file contains.
+        const last = new Map();
+        for (const list of members.values()) {
+            for (let i = 0; i < list.length; i += 1) {
+                for (let j = i + 1; j < list.length; j += 1) {
+                    const key = fileOf[list[i]] * files.length + fileOf[list[j]];
+                    const previous = last.get(key);
+                    if (previous && (list[i] !== previous[0] + 1 || list[j] !== previous[1] + 1)) return false;
+                    last.set(key, [list[i], list[j]]);
+                }
+            }
+        }
+        // No cycles: contradictory orderings stay separate.
+        const incoming = new Map([...members.keys()].map(root => [root, 0]));
+        const next = new Map();
+        for (let x = 0; x < total; x += 1) {
+            if (x + 1 >= total || fileOf[x] !== fileOf[x + 1]) continue;
+            const from = find(x);
+            const to = find(x + 1);
+            if (!next.has(from)) next.set(from, []);
+            next.get(from).push(to);
+            incoming.set(to, incoming.get(to) + 1);
+        }
+        const ready = [...incoming].filter(([, count]) => count === 0).map(([root]) => root);
+        let visited = 0;
+        while (ready.length) {
+            const root = ready.pop();
+            visited += 1;
+            for (const to of next.get(root) || []) {
+                incoming.set(to, incoming.get(to) - 1);
+                if (incoming.get(to) === 0) ready.push(to);
+            }
+        }
+        return visited === members.size;
+    };
+
+    const crossLinks = [];
+    const noted = new Set();
+    const note = (type, a, b, run) => {
+        const key = `${find(offset.get(a) + run.a)}:${find(offset.get(b) + run.b)}`;
+        if (noted.has(key)) return;
+        noted.add(key);
+        crossLinks.push({ type, length: run.length, a: { file: a, index: run.a }, b: { file: b, index: run.b } });
+    };
+    const candidates = [];
+    for (const pair of relation.pairs.values()) {
+        if (!offset.has(pair.a) || !offset.has(pair.b)) continue;
+        for (const run of pair.chosen) candidates.push({ pair, run });
+    }
+    candidates.sort((x, y) => y.run.score - x.run.score || y.run.agree - x.run.agree
+        || x.pair.a.localeCompare(y.pair.a) || x.pair.b.localeCompare(y.pair.b) || x.run.a - y.run.a);
+    for (const { pair, run } of candidates) {
+        const a = offset.get(pair.a) + run.a;
+        const b = offset.get(pair.b) + run.b;
+        let merged = true;
+        for (let k = 0; k < run.length && merged; k += 1) merged = find(a + k) === find(b + k);
+        if (merged) continue;
+        const before = parent.slice();
+        for (let k = 0; k < run.length; k += 1) union(a + k, b + k);
+        if (!consistent()) {
+            parent = before;
+            note('later', pair.a, pair.b, run);
+        }
+    }
+    for (const pair of relation.pairs.values()) {
+        if (!offset.has(pair.a) || !offset.has(pair.b)) continue;
+        for (const run of pair.ambiguous) note('ambiguous', pair.a, pair.b, run);
+    }
+    return { offset, find, crossLinks };
+}
+
+/**
+ * Flowchart for one family. Each node is a run of messages shared by the same
+ * files, with its own start index in every one of them.
  *
  * @param {Record<string, object[]>} chats
  * @param {string|null} activeFile
  * @param {Record<string, {mainChat?: string|null}>} [metas]
+ * @param {{ cache?: object, infer?: boolean }} [options] infer: false gives the saved-links-only view
  */
-export function buildChart(chats, activeFile, metas = {}) {
+export function buildChart(chats, activeFile, metas = {}, options = {}) {
     const source = chats && typeof chats === 'object' ? chats : {};
-    const { related, others } = familyOf(source, activeFile, metas);
-    /** @type {object[]} */
-    const nodes = [];
+    const relation = relate(source, activeFile, metas, options);
+    const { others, related, missing } = relation;
+    const empty = {
+        nodes: [], roots: [], byId: new Map(), others, related, missing, crossLinks: [],
+        links: relation.links, pairs: relation.pairs, crowded: relation.crowded, locate: () => null,
+    };
     if (!related.length) {
-        return { nodes, roots: [], others, related };
+        return empty;
     }
-    let nextId = 0;
-    /** @type {{ files: string[], depth: number, parentId: string|null }[]} */
-    const queue = [{ files: related.slice(), depth: 0, parentId: null }];
-    const textAt = (file, depth) => normalizeMessageText(source[file][depth]?.mes);
+    const files = related.slice().sort();
+    const { offset, find, crossLinks } = mergePositions(source, files, relation);
 
-    while (queue.length) {
-        const job = queue.shift();
-        const alive = job.files.filter(file => job.depth < source[file].length);
-        if (!alive.length) {
-            continue;
+    /** @type {Map<number, {members: [string, number][], next: Set<number>, prev: Set<number>}>} */
+    const points = new Map();
+    for (const file of files) {
+        let previous = null;
+        for (let index = 0; index < source[file].length; index += 1) {
+            const id = find(offset.get(file) + index);
+            let point = points.get(id);
+            if (!point) points.set(id, point = { members: [], next: new Set(), prev: new Set() });
+            point.members.push([file, index]);
+            if (previous !== null) {
+                points.get(previous).next.add(id);
+                point.prev.add(previous);
+            }
+            previous = id;
         }
-        /** @type {Map<string, string[]>} */
-        const groups = new Map();
-        for (const file of alive) {
-            const key = textAt(file, job.depth);
-            const list = groups.get(key);
-            if (list) {
-                list.push(file);
-            } else {
-                groups.set(key, [file]);
-            }
+    }
+
+    const fileKey = point => point.members.map(([file]) => file).join('\u0000');
+    const only = set => set.values().next().value;
+    const continues = (from, to) => from.next.size === 1 && to.prev.size === 1 && fileKey(from) === fileKey(to);
+
+    const nodes = [];
+    const nodeOfPoint = new Map();
+    const spans = new Map(files.map(file => [file, []]));
+    for (const [id, point] of points) {
+        if (point.prev.size === 1 && continues(points.get(only(point.prev)), point)) continue;
+        const chain = [id];
+        let tail = point;
+        while (tail.next.size === 1) {
+            const nextId = only(tail.next);
+            if (!continues(tail, points.get(nextId))) break;
+            chain.push(nextId);
+            tail = points.get(nextId);
         }
-        for (const group of groups.values()) {
-            let end = job.depth + 1;
-            while (group.every(file => end < source[file].length)) {
-                const text = textAt(group[0], end);
-                if (!group.every(file => textAt(file, end) === text)) {
-                    break;
-                }
-                end += 1;
-            }
-            const head = source[group[0]][job.depth];
-            const tail = source[group[0]][end - 1];
-            const node = {
-                id: `n${nextId}`,
-                kind: 'run',
-                parentId: job.parentId,
-                childIds: [],
-                files: group.slice(),
-                depthStart: job.depth,
-                depthEnd: end,
-                preview: previewText(head?.mes, 220),
-                tailPreview: previewText(tail?.mes, 220),
-                headName: head?.name || '',
-                tailName: tail?.name || '',
-            };
-            nextId += 1;
-            nodes.push(node);
-            const ended = group.filter(file => source[file].length === end);
-            const cont = group.filter(file => source[file].length > end);
-            if (cont.length && ended.length) {
-                for (const file of ended) {
-                    nodes.push({
-                        id: `n${nextId}`,
-                        kind: 'end',
-                        parentId: node.id,
-                        childIds: [],
-                        files: [file],
-                        depthStart: end - 1,
-                        depthEnd: end,
-                        preview: previewText(source[file][end - 1]?.mes, 220),
-                        tailPreview: '',
-                        headName: source[file][end - 1]?.name || '',
-                        tailName: '',
-                    });
-                    nextId += 1;
-                }
-            }
-            if (cont.length) {
-                queue.push({ files: cont, depth: end, parentId: node.id });
-            }
-        }
+        const starts = Object.fromEntries(point.members);
+        const names = point.members.map(([file]) => file);
+        const first = names[0];
+        const head = source[first][starts[first]];
+        const last = source[first][starts[first] + chain.length - 1];
+        const node = {
+            id: `${first}:${starts[first]}`,
+            kind: 'run',
+            parentId: null,
+            parentIds: [],
+            childIds: [],
+            files: names,
+            starts,
+            length: chain.length,
+            depthStart: starts[first],
+            depthEnd: starts[first] + chain.length,
+            vstart: 0,
+            preview: previewText(head?.mes, 220),
+            tailPreview: previewText(last?.mes, 220),
+            headName: head?.name || '',
+            tailName: last?.name || '',
+            lastPoint: chain[chain.length - 1],
+            firstPoint: id,
+        };
+        nodes.push(node);
+        for (const member of chain) nodeOfPoint.set(member, node);
+        for (const name of names) spans.get(name).push({ start: starts[name], end: starts[name] + chain.length, node });
     }
 
     const byId = new Map(nodes.map(node => [node.id, node]));
     for (const node of nodes) {
-        node.childIds = nodes.filter(child => child.parentId === node.id).map(child => child.id);
-        node.childIds.sort((a, b) => {
-            const left = byId.get(a);
-            const right = byId.get(b);
-            const leftActive = activeFile && left.files.includes(activeFile) ? 0 : 1;
-            const rightActive = activeFile && right.files.includes(activeFile) ? 0 : 1;
-            if (leftActive !== rightActive) {
-                return leftActive - rightActive;
-            }
-            if (left.kind !== right.kind) {
-                return left.kind === 'run' ? -1 : 1;
-            }
-            return (left.files[0] || '').localeCompare(right.files[0] || '');
-        });
+        for (const id of points.get(node.firstPoint).prev) node.parentIds.push(nodeOfPoint.get(id).id);
+        for (const id of points.get(node.lastPoint).next) node.childIds.push(nodeOfPoint.get(id).id);
     }
-    const roots = nodes.filter(node => !node.parentId);
-    return { nodes, roots, byId, others, related };
+
+    // Longest path places every node; `order` is topological.
+    const waiting = new Map(nodes.map(node => [node.id, node.parentIds.length]));
+    const order = nodes.filter(node => !node.parentIds.length);
+    for (let i = 0; i < order.length; i += 1) {
+        const node = order[i];
+        for (const id of node.childIds) {
+            const child = byId.get(id);
+            child.vstart = Math.max(child.vstart, node.vstart + node.length);
+            waiting.set(id, waiting.get(id) - 1);
+            if (waiting.get(id) === 0) order.push(child);
+        }
+    }
+    const reach = new Map();
+    for (let i = order.length - 1; i >= 0; i -= 1) {
+        const node = order[i];
+        reach.set(node.id, node.length + Math.max(0, ...node.childIds.map(id => reach.get(id))));
+    }
+    // The order never depends on which chat is open.
+    const rank = (a, b) => (b.files.length - a.files.length)
+        || (reach.get(b.id) - reach.get(a.id))
+        || a.files[0].localeCompare(b.files[0])
+        || a.depthStart - b.depthStart;
+    for (const node of nodes.slice()) {
+        node.childIds.sort((a, b) => rank(byId.get(a), byId.get(b)));
+        node.parentIds.sort((a, b) => rank(byId.get(a), byId.get(b)));
+        node.parentId = node.parentIds[0] || null;
+        if (!node.childIds.length) continue;
+        for (const file of node.files) {
+            const end = node.starts[file] + node.length;
+            if (source[file].length !== end) continue;
+            const stop = {
+                id: `end:${file}`,
+                kind: 'end',
+                parentId: node.id,
+                parentIds: [node.id],
+                childIds: [],
+                files: [file],
+                starts: { [file]: end - 1 },
+                length: 1,
+                depthStart: end - 1,
+                depthEnd: end,
+                vstart: node.vstart + node.length - 1,
+                preview: previewText(source[file][end - 1]?.mes, 220),
+                tailPreview: '',
+                headName: source[file][end - 1]?.name || '',
+                tailName: '',
+            };
+            nodes.push(stop);
+            byId.set(stop.id, stop);
+            node.childIds.push(stop.id);
+        }
+    }
+    const roots = nodes.filter(node => !node.parentIds.length).sort(rank);
+
+    const locate = (file, index) => {
+        const list = spans.get(file) || [];
+        let low = 0;
+        let high = list.length - 1;
+        while (low <= high) {
+            const middle = (low + high) >> 1;
+            const span = list[middle];
+            if (index < span.start) high = middle - 1;
+            else if (index >= span.end) low = middle + 1;
+            else return { node: span.node, offset: index - span.start };
+        }
+        return null;
+    };
+    for (const list of spans.values()) list.sort((a, b) => a.start - b.start);
+
+    return { ...empty, nodes, roots, byId, crossLinks, locate };
 }
 
 /**
- * Places the collapsed (or partly expanded) chart on a shared message-number grid.
- * y is the message index. x is the branch column. Expanding one run adds dots
- * on their own rows and leaves every other dot where it was.
+ * How two chats are connected, for labelling a continuation.
+ * @returns {'saved'|'inferred'|'family'}
+ */
+export function relationshipOf(chart, fileA, fileB) {
+    if (chart.links?.get(fileA)?.has(fileB)) return 'saved';
+    const pair = chart.pairs?.get(pairKey(fileA, fileB));
+    return pair && pair.chosen.length + pair.ambiguous.length > 0 ? 'inferred' : 'family';
+}
+
+/**
+ * Places the collapsed (or partly expanded) chart on a shared grid. Rows follow
+ * the merged story, the printed number is the message's place in its own file,
+ * and x is the branch column.
  *
  * @param {object} chart
  * @param {Record<string, object[]>} chats
@@ -735,41 +1007,46 @@ export function layoutChart(chart, chats, expanded = [], activeFile = null) {
     const expandedSet = expanded instanceof Set ? expanded : new Set(expanded || []);
     const laneOf = new Map();
     let cursor = 1;
-    const walk = (node, lane) => {
-        laneOf.set(node.id, lane);
-        let keptRun = false;
-        const children = [];
-        for (const id of node.childIds || []) {
-            const child = chart.byId.get(id);
-            if (!child) continue;
-            if (!keptRun && child.kind === 'run') {
-                keptRun = true;
-                children.push([child, lane]);
-            } else {
-                const next = Math.ceil(cursor / 2) * (cursor % 2 ? 1 : -1);
-                cursor += 1;
+    const takeLane = () => {
+        const lane = Math.ceil(cursor / 2) * (cursor % 2 ? 1 : -1);
+        cursor += 1;
+        return lane;
+    };
+    (chart.roots || []).forEach((root, n) => {
+        const stack = [[root, n === 0 ? 0 : takeLane()]];
+        laneOf.set(root.id, stack[0][1]);
+        while (stack.length) {
+            const [node, lane] = stack.pop();
+            let keptRun = false;
+            const children = [];
+            for (const id of node.childIds || []) {
+                const child = chart.byId.get(id);
+                if (!child || laneOf.has(id)) continue;
+                let next = lane;
+                if (!keptRun && child.kind === 'run') keptRun = true;
+                else next = takeLane();
+                laneOf.set(id, next);
                 children.push([child, next]);
             }
+            stack.push(...children.reverse());
         }
-        for (const [child, next] of children) walk(child, next);
-    };
-    for (const root of chart.roots || []) {
-        walk(root, 0);
-    }
+    });
 
     /** @type {Map<string, object>} */
     const dotAt = new Map();
-    /** @type {object[]} */
     const dots = [];
-    const addDot = (segment, depth) => {
-        const key = `${segment.id}:${depth}`;
+    const addDot = (segment, offset) => {
+        const key = `${segment.id}:${offset}`;
         if (dotAt.has(key)) return dotAt.get(key);
         const file = activeFile && segment.files.includes(activeFile) ? activeFile : segment.files[0];
+        const depth = segment.starts[file] + offset;
         const message = chats?.[file]?.[depth];
         const dot = {
             key,
             segmentId: segment.id,
+            offset,
             depth,
+            vpos: segment.vstart + offset,
             lane: laneOf.get(segment.id) || 0,
             file,
             name: message?.name || segment.headName || '',
@@ -778,52 +1055,43 @@ export function layoutChart(chart, chats, expanded = [], activeFile = null) {
             text: message?.mes || '',
             kind: segment.kind,
             files: segment.files,
+            joins: offset === 0 && segment.parentIds.length > 1,
         };
         dotAt.set(key, dot);
         dots.push(dot);
         return dot;
     };
 
-    /** @type {{from: string, to: string}[]} */
+    /** @type {{from: string, to: string, join?: boolean}[]} */
     const edges = [];
-    const link = (from, to) => {
-        if (from && to && from !== to) edges.push({ from, to });
-    };
-
     for (const segment of chart.nodes || []) {
-        if (segment.kind === 'end') {
-            addDot(segment, segment.depthStart);
-            continue;
-        }
-        const depths = new Set([segment.depthStart, segment.depthEnd - 1]);
+        const offsets = new Set([0, segment.length - 1]);
         if (expandedSet.has(segment.id)) {
-            for (let depth = segment.depthStart; depth < segment.depthEnd; depth += 1) {
-                depths.add(depth);
-            }
+            for (let offset = 0; offset < segment.length; offset += 1) offsets.add(offset);
         }
-        const ordered = [...depths].sort((a, b) => a - b);
         let previous = null;
-        for (const depth of ordered) {
-            const dot = addDot(segment, depth);
-            if (previous) link(previous.key, dot.key);
+        for (const offset of [...offsets].sort((a, b) => a - b)) {
+            const dot = addDot(segment, offset);
+            if (previous) edges.push({ from: previous.key, to: dot.key });
             previous = dot;
         }
     }
-
     for (const segment of chart.nodes || []) {
-        if (!segment.parentId) continue;
-        const parent = chart.byId.get(segment.parentId);
-        if (!parent) continue;
-        link(`${parent.id}:${parent.depthEnd - 1}`, `${segment.id}:${segment.depthStart}`);
+        for (const id of segment.parentIds) {
+            const parent = chart.byId.get(id);
+            const edge = { from: `${id}:${parent.length - 1}`, to: `${segment.id}:0` };
+            if (id !== segment.parentId) edge.join = true;
+            edges.push(edge);
+        }
     }
 
-    const depths = [...new Set(dots.map(dot => dot.depth))].sort((a, b) => a - b);
-    const rowOf = new Map(depths.map((depth, index) => [depth, index]));
+    const positions = [...new Set(dots.map(dot => dot.vpos))].sort((a, b) => a - b);
+    const rowOf = new Map(positions.map((position, index) => [position, index]));
     for (const dot of dots) {
-        dot.row = rowOf.get(dot.depth);
+        dot.row = rowOf.get(dot.vpos);
     }
 
-    return { dots, edges, laneCount: Math.max(cursor, 1), rowCount: depths.length };
+    return { dots, edges, laneCount: Math.max(cursor, 1), rowCount: positions.length };
 }
 
 export function buildFlow(chats, activeFile, metas = {}) {
