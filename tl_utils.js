@@ -4,6 +4,7 @@ import { createBranch } from '../../../bookmarks.js';
 import { getTokenCount } from '../../../tokenizers.js';
 import { getContext } from '../../../extensions.js';
 import { debounce } from '../../../utils.js';
+import { comparisonText } from './tl_match.js';
 
 const saveChatDebounced = debounce(() => getContext().saveChat(), 2000);
 
@@ -24,7 +25,8 @@ const saveChatDebounced = debounce(() => getContext().saveChat(), 2000);
  * @param {boolean} [branch=false] - If true, creates a new branch based on the message and navigates to it.
  *                                   If false, avoids creating a branch when possible.
  *                                   A new branch is always created when navigating to a swipe on a non-last message.
- * @returns {Promise<void>} Resolves once the navigation is complete.
+ * @param {string} [expectedText] - The message the reader selected. Nothing is done if the opened chat differs.
+ * @returns {Promise<boolean>} True only when the requested chat and message are showing.
  *
  * Behavior:
  * 1. Opens the specified chat session.
@@ -33,7 +35,7 @@ const saveChatDebounced = debounce(() => getContext().saveChat(), 2000);
  * 4. If the `branch` parameter is true, creates a new branch based on the message and navigates to it.
  * 5. If `swipeId` is provided and >= 0, navigates to the associated swipe after potentially creating a new branch.
  */
-export async function navigateToMessage(chatSessionName, messageId, swipeId = -1, branch = false) {
+export async function navigateToMessage(chatSessionName, messageId, swipeId = -1, branch = false, expectedText) {
 
     // Sanity check (a message might have a null `swipeId`)
     if (swipeId === null || swipeId === undefined) {
@@ -41,10 +43,22 @@ export async function navigateToMessage(chatSessionName, messageId, swipeId = -1
     }
 
     // Remove extension from file name
-    chatSessionName = chatSessionName.replace('.jsonl', '');
+    chatSessionName = chatSessionName.replace(/\.jsonl$/i, '');
 
     // Switch to the requested chat session
-    await openCharacterChat(chatSessionName);  // TODO: special considerations for group chats?
+    try {
+        await openCharacterChat(chatSessionName);  // TODO: special considerations for group chats?
+    } catch (error) {
+        console.error('Timelines: could not open the chat', error);
+    }
+    // Never act on whatever was open before, or on a message that has since changed.
+    const opened = getContext();
+    const target = opened.chat?.[messageId];
+    if (String(opened.chatId ?? '').replace(/\.jsonl$/i, '') !== chatSessionName || !target
+        || (expectedText !== undefined && comparisonText(target.mes) !== comparisonText(expectedText))) {
+        toastr.warning('That chat or message changed or could not be opened. Nothing was done.', 'Timelines');
+        return false;
+    }
     const chat = $('#chat');
     const sessionLength = chat.children('.mes').length;
 
@@ -82,7 +96,7 @@ export async function navigateToMessage(chatSessionName, messageId, swipeId = -1
                 await showMoreMessages();
             } else {  // no more hiding places
                 console.info(`Timelines: Message ${messageId} in ${chatSessionName} not found. Cannot navigate to it.`);
-                return;
+                return false;
             }
             message = $(`div[mesid=${messageId}]`);  // search again
             const madeProgress = chat.children('.mes').filter(':visible').length > visibleBefore
@@ -90,7 +104,7 @@ export async function navigateToMessage(chatSessionName, messageId, swipeId = -1
             if (!message.is(':visible') && !madeProgress) {
                 console.warn(`Timelines: Could not reveal message ${messageId} in ${chatSessionName}. Stopping the search.`);
                 toastr.warning(`Couldn't scroll to message ${messageId + 1}.`, 'Timelines');
-                return;
+                return false;
             }
         }
 
@@ -130,6 +144,7 @@ export async function navigateToMessage(chatSessionName, messageId, swipeId = -1
                 console.error(`Timelines: Message ${messageId} not found in ${chatSessionName}.`);
             }
         }
+        return true;
     } finally {
         closeOpenDrawers();
     }

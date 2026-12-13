@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const files = new Set(['/dev/ui-fixture.html', '/tl_view.js', '/tl_model.js', '/tl_style.css']);
+const files = new Set(['/dev/ui-fixture.html', '/tl_view.js', '/tl_model.js', '/tl_match.js', '/tl_style.css']);
 const server = createServer(async (req, res) => {
     if (!files.has(req.url)) { res.writeHead(404).end(); return; }
     const body = await readFile(new URL(`..${req.url}`, import.meta.url));

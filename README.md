@@ -6,16 +6,12 @@ An extension for timeline based navigation of ST chat histories.
 Think *Loom* [[1]](https://generative.ink/posts/loom-interface-to-the-multiverse/) [[2]](https://www.lesswrong.com/posts/bxt7uCiHam4QXrQAA/cyborgism#Appendix__Testimony_of_a_Cyborg), but built on ST's chat paradigm.
 
 
-## Design proposal
-
-[Shared storylines and sibling navigation](SHARED_STORYLINES.md) describes the planned five-message matching rule, copied memories and navigation between differently numbered chats.
-
 ## Features
 
-- A top-down tree of the current character's chats. A run of messages with no fork is one row. The same text at the same depth, in any number of files, is one row.
+- A top-down tree of the chats connected to the open one. A run of messages with no fork is one row, even when it sits at a different message number in each file.
+- Chats connect through saved branch and checkpoint links, or through at least five consecutive matching messages (greetings not counted), so copied history and copied memories show up. See [shared storylines](SHARED_STORYLINES.md).
 - The open chat is on screen immediately. Other chat files load behind it.
-- Search is still a fragment search: whitespace-separated pieces, all of them required, order ignored.
-- Graph draws one depth window with positions taken from the message number. It does not run a graph solver over the whole archive.
+- Indexing is read only. It never writes to a chat.
 - Open, fork, edit, and checkpoint from a message. Edit and checkpoint hand the work to SillyTavern.
 
 ## Installation and Usage
@@ -32,11 +28,11 @@ Use ST's inbuilt extension installer.
   - `/tl` opens the timeline
   - `/tl r` drops the in-memory file cache and reads every chat again
 
-The open chat is a column of messages. Another file that shares that text shows up beside the turn where it splits, including a branch that stops at the split and has no further messages of its own. Chats that do not share an opening line stay in the chat menu instead of being drawn on top of this one.
+The tree looks the same whichever of the connected chats is open. Only the "You are here" marker and the default target of the buttons move. Chats that are not connected stay in the chat menu.
 
-Previous branch and next branch move between forks and checkpoints. Search hides runs that do not contain every fragment. For example, `ear xam oop` matches a message that contains those pieces in any order.
+Click a message to read it. When several chats share it, the picker chooses which one the buttons act on, and each entry shows that file's own message number. At a split, "Continues" lists where each continuation goes; picking one only moves the selection. A passage that two chats share again later, or one that repeats so that no single match is certain, is listed under the message instead of being merged. The link button switches to saved links only. Group chats use saved links only.
 
-Open uses the open chat when the row is shared by several files. Fork creates a SillyTavern branch. On a swipe that is not the last message of its file, fork is how you reach it, because SillyTavern only keeps swipes on the last message. Edit opens SillyTavern's message editor. Checkpoint asks for a name, opens that message, and creates the checkpoint there. Delete removes a chat file that is not the one currently open, after a confirm that names the file.
+Open, Fork, Edit and Checkpoint check that the chosen chat opened and that the message is still the one you selected. If not, nothing happens. Fork creates a SillyTavern branch, Edit opens SillyTavern's message editor, and Checkpoint asks for a name and creates the checkpoint there.
 
 ### Checkpoints
 

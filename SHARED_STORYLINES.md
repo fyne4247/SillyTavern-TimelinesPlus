@@ -1,6 +1,6 @@
 # Shared storylines in TimelinesPlus
 
-**Status** — Proposed implementation plan for the owner's fork, based on `master` at `c200047`. This document covers discovery, display and navigation. No live library migration is required.
+**Status** — Implemented on this branch; results are at the end. The plan is for the owner's fork, based on `master` at `c200047`. This document covers discovery, display and navigation. No live library migration is required.
 
 ## Experience
 
@@ -77,6 +77,36 @@ In `index.js`, paint the open chat first. Reuse the bounded file loader. Index a
 
 **Gate** — Extend `tests/timeline-model.test.mjs` and `tests/browser-smoke.mjs`. Run the model suite and browser checks with generated data, including a 2,000-message path, 20 files sharing a long history, many repeated short replies and fast card switching. Record first paint, total build time, memory use and displayed node and edge counts against the current baseline. Verify that 20 copies of a shared passage do not create 190 visible connections. Confirm zero background writes and no cross-card results.
 
-## Next action
+## Results (2026-12-13)
 
-Start with the A/B/C fixture and the four-versus-five boundary in the model suite. Preserve the existing saved-link tests. Implement range discovery before changing the chart. Use synthetic data until the owner authorizes a separate live trial. The fresh CrushOn export and unresolved relinking work do not block this design.
+Checked by the implementer against generated data. No independent review, and no trial in a real SillyTavern install or library.
+
+### Phase 1 and 2
+
+`node --test tests/timeline-model.test.mjs`: 30 passed, 0 failed. The matcher is in `tl_match.js`; the shared-range chart is in `tl_model.js`.
+
+Choices the plan left open:
+
+- A greeting is an opening character message without `extra.crushon.memory`, or any message marked `extra.greeting`, `extra.crushon.greeting` or `source: character_greeting`.
+- A window of five messages that occurs more than eight times in one file does not start a match. Files aligned from their first message are always compared. The status line says when repeats were left unmatched.
+- Two files share at most one stretch of the drawing. A second shared stretch, or one that would create a cycle, is listed as "Also appears later".
+- Lane order goes by number of files, then remaining length, then filename. The open chat does not affect it.
+
+### Phase 3
+
+`node tests/browser-smoke.mjs` and `node tests/browser-shared.mjs`: passed in headless Chrome. The second runs `index.js` against stand-ins for SillyTavern, so it does not prove behaviour inside a real install.
+
+- The view has no search box or delete button (it had none before this work), so those checks did not apply.
+- `buildTimeline`, `buildFlow` and `graphElements` still assume equal depth. The view does not use them.
+
+### Phase 4
+
+`node --expose-gc tests/perf.mjs <baseline tl_model.mjs>`, baseline `c200047`, one run on the owner's Mac:
+
+| Scenario | Build: baseline → now | Rebuild: baseline → now | Dots / edges (both) |
+| --- | --- | --- | --- |
+| 2,000-message path | 2 → 9 ms | 1 → 3 ms | 2 / 1 |
+| 20 linked files, long shared history | 39 → 149 ms | 8 → 37 ms | 42 / 41 |
+| 20 files, repeated short replies | 11 → 65 ms | 6 → 31 ms | 42 / 41 |
+
+Retained heap grew by at most about 6 MB (the baseline figures were noise around zero). In the browser, 20 files of 2,010 messages painted the open chat in 19 ms and finished in 448 ms from a local stand-in server. Twenty copies of a shared passage draw one path. Only the chat list and chat read endpoints were called.
