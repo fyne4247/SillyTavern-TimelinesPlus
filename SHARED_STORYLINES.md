@@ -83,13 +83,13 @@ Checked by the implementer against generated data. No independent review, and no
 
 ### Phase 1 and 2
 
-`node --test tests/timeline-model.test.mjs`: 30 passed, 0 failed. The matcher is in `tl_match.js`; the shared-range chart is in `tl_model.js`.
+`node --test tests/timeline-model.test.mjs`: 32 passed, 0 failed. The matcher is in `tl_match.js`; the shared-range chart is in `tl_model.js`.
 
 Choices the plan left open:
 
 - A greeting is an opening character message without `extra.crushon.memory`, or any message marked `extra.greeting`, `extra.crushon.greeting` or `source: character_greeting`.
 - A window of five messages that occurs more than eight times in one file does not start a match. Files aligned from their first message are always compared. The status line says when repeats were left unmatched.
-- Two files share at most one stretch of the drawing. A second shared stretch, or one that would create a cycle, is listed as "Also appears later".
+- Two files that part and meet again are drawn rejoining only when the last shared stretch runs to the end of one of them, which covers an edited or deleted old message. Each stretch still needs five messages. Other repeat meetings, and any that would create a cycle, are listed as "Same text elsewhere".
 - Lane order goes by number of files, then remaining length, then filename. The open chat does not affect it.
 
 ### Phase 3
@@ -101,7 +101,7 @@ Choices the plan left open:
 
 ### Phase 4
 
-`node --expose-gc tests/perf.mjs <baseline tl_model.mjs>`, baseline `c200047`, one run on the owner's Mac:
+`node --expose-gc tests/perf.mjs <baseline tl_model.mjs>`, baseline `c200047`, one run on the owner's Mac (repeat runs after the rejoin change put the 20-file build between 150 and 220 ms):
 
 | Scenario | Build: baseline → now | Rebuild: baseline → now | Dots / edges (both) |
 | --- | --- | --- | --- |

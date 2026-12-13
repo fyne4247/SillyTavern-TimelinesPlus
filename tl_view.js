@@ -408,7 +408,7 @@ export function mountTimeline(root, handlers) {
             section(`Joined from ${node.parentIds.length} histories`,
                 node.parentIds.map(id => neighbour(id, other => other.length - 1)));
         }
-        const elsewhere = { later: [], ambiguous: [] };
+        const elsewhere = { apart: [], ambiguous: [] };
         for (const link of chart.crossLinks) {
             for (const [here, there] of [[link.a, link.b], [link.b, link.a]]) {
                 const ahead = state.selected.index - here.index;
@@ -416,7 +416,7 @@ export function mountTimeline(root, handlers) {
                 elsewhere[link.type].push(route(there.file, there.index + ahead, [there.file], ''));
             }
         }
-        section('Also appears later', elsewhere.later);
+        section('Same text elsewhere', elsewhere.apart);
         section('Possible matches (repeated passage)', elsewhere.ambiguous);
         return sections;
     }

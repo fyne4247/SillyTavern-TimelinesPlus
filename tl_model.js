@@ -747,18 +747,28 @@ function mergePositions(source, files, relation) {
             else if (fileOf[list[list.length - 1]] === fileOf[x]) return false;
             else list.push(x);
         }
-        // Two files may share one consecutive stretch. Rejoining later would
-        // draw a route that neither file contains.
-        const last = new Map();
+        // Two files may part and meet again only when they then agree up to
+        // the end of one of them, as after an edited or deleted message.
+        // Otherwise a rejoin would draw a route into an ending neither has.
+        const shared = new Map();
         for (const list of members.values()) {
             for (let i = 0; i < list.length; i += 1) {
                 for (let j = i + 1; j < list.length; j += 1) {
                     const key = fileOf[list[i]] * files.length + fileOf[list[j]];
-                    const previous = last.get(key);
-                    if (previous && (list[i] !== previous[0] + 1 || list[j] !== previous[1] + 1)) return false;
-                    last.set(key, [list[i], list[j]]);
+                    let pair = shared.get(key);
+                    if (!pair) shared.set(key, pair = { count: 0, i: list[i], j: list[j], maxI: list[i], maxJ: list[j] });
+                    pair.count += 1;
+                    pair.i = Math.min(pair.i, list[i]);
+                    pair.j = Math.min(pair.j, list[j]);
+                    pair.maxI = Math.max(pair.maxI, list[i]);
+                    pair.maxJ = Math.max(pair.maxJ, list[j]);
                 }
             }
+        }
+        const atEnd = x => x + 1 === total || fileOf[x + 1] !== fileOf[x];
+        for (const pair of shared.values()) {
+            const oneStretch = pair.maxI - pair.i + 1 === pair.count && pair.maxJ - pair.j + 1 === pair.count;
+            if (!oneStretch && !atEnd(pair.maxI) && !atEnd(pair.maxJ)) return false;
         }
         // No cycles: contradictory orderings stay separate.
         const incoming = new Map([...members.keys()].map(root => [root, 0]));
@@ -799,19 +809,31 @@ function mergePositions(source, files, relation) {
     }
     candidates.sort((x, y) => y.run.score - x.run.score || y.run.agree - x.run.agree
         || x.pair.a.localeCompare(y.pair.a) || x.pair.b.localeCompare(y.pair.b) || x.run.a - y.run.a);
-    for (const { pair, run } of candidates) {
-        const a = offset.get(pair.a) + run.a;
-        const b = offset.get(pair.b) + run.b;
-        let merged = true;
-        for (let k = 0; k < run.length && merged; k += 1) merged = find(a + k) === find(b + k);
-        if (merged) continue;
-        const before = parent.slice();
-        for (let k = 0; k < run.length; k += 1) union(a + k, b + k);
-        if (!consistent()) {
-            parent = before;
-            note('later', pair.a, pair.b, run);
+    // A stretch refused on one pass can become valid once a later one reaches
+    // the end of a file, so retry until nothing changes.
+    let waiting = candidates;
+    for (let progress = true; progress;) {
+        progress = false;
+        const refused = [];
+        for (const candidate of waiting) {
+            const { pair, run } = candidate;
+            const a = offset.get(pair.a) + run.a;
+            const b = offset.get(pair.b) + run.b;
+            let merged = true;
+            for (let k = 0; k < run.length && merged; k += 1) merged = find(a + k) === find(b + k);
+            if (merged) continue;
+            const before = parent.slice();
+            for (let k = 0; k < run.length; k += 1) union(a + k, b + k);
+            if (consistent()) {
+                progress = true;
+            } else {
+                parent = before;
+                refused.push(candidate);
+            }
         }
+        waiting = refused;
     }
+    for (const { pair, run } of waiting) note('apart', pair.a, pair.b, run);
     for (const pair of relation.pairs.values()) {
         if (!offset.has(pair.a) || !offset.has(pair.b)) continue;
         for (const run of pair.ambiguous) note('ambiguous', pair.a, pair.b, run);

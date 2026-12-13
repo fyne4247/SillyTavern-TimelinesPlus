@@ -477,15 +477,45 @@ test('identical files and a shorter endpoint share one path', () => {
     assert.deepEqual(chart.nodes.filter(node => node.kind === 'end').map(node => node.files), [['short.jsonl']]);
 });
 
-test('a later shared stretch is a cross-link, not a rejoin', () => {
+test('a shared stretch between two different endings is listed, not rejoined', () => {
     const chats = {
-        'x.jsonl': [...story('one', 1, 6), ...story('x', 1, 2), ...story('two', 1, 5)],
-        'y.jsonl': [...story('one', 1, 6), ...story('y', 1, 3), ...story('two', 1, 5)],
+        'x.jsonl': [...story('one', 1, 6), ...story('x', 1, 2), ...story('two', 1, 5), ...story('xend', 1, 2)],
+        'y.jsonl': [...story('one', 1, 6), ...story('y', 1, 3), ...story('two', 1, 5), ...story('yend', 1, 2)],
     };
     const chart = buildChart(chats, 'x.jsonl');
     assert.ok(shared(chart, 'x.jsonl', 0, 'y.jsonl', 0));
     assert.ok(!shared(chart, 'x.jsonl', 8, 'y.jsonl', 9));
-    assert.deepEqual(chart.crossLinks.map(link => [link.type, link.length, link.a.index, link.b.index]), [['later', 5, 8, 9]]);
+    assert.deepEqual(chart.crossLinks.map(link => [link.type, link.length, link.a.index, link.b.index]), [['apart', 5, 8, 9]]);
+});
+
+test('an edited or deleted old message is a detour, not two copies of the chat', () => {
+    const original = story('m', 1, 40);
+    const edited = copy(original);
+    edited[9] = { ...edited[9], mes: 'fixed typo' };
+    const chart = buildChart({ 'a.jsonl': original, 'b.jsonl': edited }, 'a.jsonl');
+    assert.ok(shared(chart, 'a.jsonl', 0, 'b.jsonl', 0));
+    assert.ok(shared(chart, 'a.jsonl', 39, 'b.jsonl', 39));
+    assert.deepEqual(at(chart, 'a.jsonl', 9).files, ['a.jsonl']);
+    assert.deepEqual(at(chart, 'b.jsonl', 9).files, ['b.jsonl']);
+    assert.equal(at(chart, 'a.jsonl', 10).parentIds.length, 2);
+    assert.deepEqual(chart.crossLinks, []);
+
+    const deleted = copy(original);
+    deleted.splice(9, 1);
+    const shorter = buildChart({ 'a.jsonl': original, 'b.jsonl': deleted }, 'a.jsonl');
+    assert.ok(shared(shorter, 'a.jsonl', 39, 'b.jsonl', 38));
+    assert.equal(at(shorter, 'a.jsonl', 0).childIds.length, 2);
+});
+
+test('several edits rejoin even when the last stretch is the shortest, and one side may continue', () => {
+    const original = story('m', 1, 40);
+    const edited = copy(original);
+    edited[20] = { ...edited[20], mes: 'first edit' };
+    edited[32] = { ...edited[32], mes: 'second edit' };
+    const longer = edited.concat(story('more', 1, 3));
+    const chart = buildChart({ 'a.jsonl': original, 'b.jsonl': longer }, 'a.jsonl');
+    for (const index of [0, 21, 39]) assert.ok(shared(chart, 'a.jsonl', index, 'b.jsonl', index));
+    assert.deepEqual(chart.crossLinks, []);
 });
 
 test('contradictory ordering never makes a cycle', () => {
