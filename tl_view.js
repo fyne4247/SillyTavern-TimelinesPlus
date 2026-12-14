@@ -1,4 +1,4 @@
-import { buildChart, createMatchCache, displayFileName, layoutChart, previewText, relationshipOf } from './tl_model.js';
+import { buildChart, createMatchCache, crossRoutes, displayFileName, layoutChart, previewText, relationshipOf } from './tl_model.js';
 
 const COL = 46;
 const ROW = 36;
@@ -409,12 +409,8 @@ export function mountTimeline(root, handlers) {
                 node.parentIds.map(id => neighbour(id, other => other.length - 1)));
         }
         const elsewhere = { apart: [], ambiguous: [] };
-        for (const link of chart.crossLinks) {
-            for (const [here, there] of [[link.a, link.b], [link.b, link.a]]) {
-                const ahead = state.selected.index - here.index;
-                if (here.file !== file || ahead < 0 || ahead >= link.length) continue;
-                elsewhere[link.type].push(route(there.file, there.index + ahead, [there.file], ''));
-            }
+        for (const there of crossRoutes(chart, file, state.selected.index)) {
+            elsewhere[there.type].push(route(there.file, there.index, [there.file], ''));
         }
         section('Same text elsewhere', elsewhere.apart);
         section('Possible matches (repeated passage)', elsewhere.ambiguous);

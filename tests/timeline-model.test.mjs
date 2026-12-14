@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
     GRAPH_WINDOW,
     buildChart,
+    crossRoutes,
     familyOf,
     buildFlow,
     buildTimeline,
@@ -497,6 +498,19 @@ test('a copied later half joins a range two other files share, whatever the file
         assert.ok(shared(chart, name, 5, 'C.jsonl', 11), name);
         assert.deepEqual(chart.crossLinks, [], name);
     }
+});
+
+test('same text elsewhere is reachable from every file on the shared path', () => {
+    const a = [...story('one', 1, 8), ...story('x', 1, 2), ...story('two', 1, 6), ...story('xend', 1, 2)];
+    const c = [...story('one', 1, 8), ...story('y', 1, 2), ...story('two', 1, 6), ...story('yend', 1, 2)];
+    const chart = buildChart({ 'A.jsonl': a, 'B.jsonl': copy(a), 'C.jsonl': c }, 'A.jsonl');
+    assert.equal(chart.crossLinks.length, 1);
+    for (const file of ['A.jsonl', 'B.jsonl']) {
+        assert.deepEqual(crossRoutes(chart, file, 12), [{ type: 'apart', file: 'C.jsonl', index: 12 }], file);
+        assert.deepEqual(crossRoutes(chart, file, 9), [], file);
+    }
+    assert.deepEqual(crossRoutes(chart, 'C.jsonl', 10).map(route => route.index), [10]);
+    assert.ok(['A.jsonl', 'B.jsonl'].includes(crossRoutes(chart, 'C.jsonl', 10)[0].file));
 });
 
 test('an edited or deleted old message is a detour, not two copies of the chat', () => {

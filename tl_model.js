@@ -1016,6 +1016,29 @@ export function relationshipOf(chart, fileA, fileB) {
 }
 
 /**
+ * Where the text at (file, index) also appears, by cross-link. A link is kept
+ * once per shared path, so it is read through whichever file sharing this
+ * message it was recorded on.
+ * @returns {{type: string, file: string, index: number}[]}
+ */
+export function crossRoutes(chart, file, index) {
+    const spot = chart.locate(file, index);
+    if (!spot) return [];
+    const { node, offset } = spot;
+    const routes = [];
+    for (const link of chart.crossLinks) {
+        for (const [here, there] of [[link.a, link.b], [link.b, link.a]]) {
+            if (!node.files.includes(here.file)) continue;
+            const ahead = node.starts[here.file] + offset - here.index;
+            if (ahead < 0 || ahead >= link.length) continue;
+            if (chart.locate(there.file, there.index + ahead)?.node === node) continue;
+            routes.push({ type: link.type, file: there.file, index: there.index + ahead });
+        }
+    }
+    return routes;
+}
+
+/**
  * Places the collapsed (or partly expanded) chart on a shared grid. Rows follow
  * the merged story, the printed number is the message's place in its own file,
  * and x is the branch column.
