@@ -467,3 +467,16 @@
     min-width: 0;
     margin: 0;
 }
+
+/* Shared storylines: joins, routes from a split, and the saved-links toggle. */
+.tlp-wires line.is-join { stroke-dasharray: 4 3; }
+.tlp-dot.is-join .tlp-orb { border-style: double; border-width: 3px; }
+.tlp-bubble:has(.tlp-routes) { max-height: min(45%, 340px); }
+.tlp-bubble > * { flex-shrink: 0; }
+.tlp-bubble > .tlp-bubble-text { flex-shrink: 1; min-height: 3em; }
+.tlp-routes { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; max-height: 130px; overflow: auto; }
+.tlp-root.is-popped .tlp-routes { max-height: 30%; min-height: 80px; }
+.tlp-route { width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; flex-shrink: 0; }
+.tlp-route.is-current { border-color: var(--SmartThemeQuoteColor, #c4a46a); }
+.tlp-icon-button[aria-pressed="true"] { border-color: var(--SmartThemeQuoteColor, #c4a46a); }
+.tlp-tools { flex-wrap: wrap; }

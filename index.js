@@ -13,6 +13,7 @@ const cache = new Map();
 let view = null;
 let loadToken = 0;
 let listenersBound = false;
+let refreshTimer = null;
 /** @type {{ chats: Record<string, object[]>, metas: Record<string, {mainChat: string|null}>, token: number }} */
 let session = { chats: {}, metas: {}, token: 0 };
 
@@ -141,27 +142,22 @@ function ensureView() {
             showDock();
             view?.update({ popped: false });
         },
-        onOpen: async (file, depth) => {
-            hideTimeline();
-            await navigateToMessage(file, depth);
+        onOpen: async (file, depth, text) => {
+            await goTo(file, depth, -1, false, text);
         },
-        onFork: async (file, depth, swipeId) => {
-            hideTimeline();
-            await navigateToMessage(file, depth, swipeId ?? -1, true);
+        onFork: async (file, depth, swipeId, text) => {
+            await goTo(file, depth, swipeId ?? -1, true, text);
         },
-        onEdit: async (file, depth) => {
-            hideTimeline();
-            await navigateToMessage(file, depth);
+        onEdit: async (file, depth, text) => {
+            if (!await goTo(file, depth, -1, false, text)) return;
             const message = document.querySelector(`#chat [mesid="${depth}"]`);
             message?.querySelector('.mes_edit')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         },
-        onCheckpoint: async (file, depth) => {
+        onCheckpoint: async (file, depth, text) => {
             const name = window.prompt('Checkpoint name');
-            if (!name) {
+            if (!name || !await goTo(file, depth, -1, false, text)) {
                 return;
             }
-            hideTimeline();
-            await navigateToMessage(file, depth);
             await createNewBookmark(depth, { forceName: name });
         },
         onDelete: async (file) => {
@@ -188,7 +184,7 @@ function ensureView() {
                 toastr.error('The chat file was not deleted.');
                 return;
             }
-            cache.delete(file);
+            cache.delete(cacheKey(context, file));
             delete session.chats[file];
             view.update({
                 chats: session.chats,
@@ -199,6 +195,42 @@ function ensureView() {
         },
     });
     return view;
+}
+
+/** Hides the timeline, navigates, and brings a refreshed timeline back if that failed. */
+async function goTo(file, depth, swipeId, branch, text) {
+    const popped = document.getElementById('timelinesModal')?.style.display === 'block';
+    hideTimeline();
+    const done = await navigateToMessage(file, depth, swipeId, branch, text);
+    if (!done) {
+        cache.delete(cacheKey(getContext(), file));
+        await openTimeline(false);
+        if (popped) showPopout();
+    }
+    return done;
+}
+
+/** The character card (or group) that the loaded chats belong to. */
+function cardScope(context) {
+    return context.characterId
+        ? `card:${context.characters?.[context.characterId]?.avatar || context.characterId}`
+        : `group:${context.groupId || ''}`;
+}
+
+function cacheKey(context, fileName) {
+    return `${cardScope(context)}\u0000${fileName}`;
+}
+
+function refreshIfVisible() {
+    const dock = document.getElementById('tlpDock');
+    const popped = document.getElementById('timelinesModal')?.style.display === 'block';
+    if ((dock && !dock.hidden) || popped) {
+        openTimeline(false);
+        if (popped) showPopout();
+    } else {
+        // Invalidate requests from the previous state, even while hidden.
+        loadToken += 1;
+    }
 }
 
 async function fetchChatList(context) {
@@ -273,34 +305,30 @@ function bindListeners() {
         const context = getContext();
         const file = activeFileName(context);
         if (file) {
-            cache.delete(file);
+            cache.delete(cacheKey(context, file));
         }
     };
-    eventSource.on(event_types.CHAT_CHANGED, () => {
+    const changed = () => {
         dropActiveCache();
-        const dock = document.getElementById('tlpDock');
-        const modal = document.getElementById('timelinesModal');
-        const popped = modal?.style.display === 'block';
-        if ((dock && !dock.hidden) || popped) {
-            openTimeline(false);
-            if (popped) showPopout();
-        } else {
-            // Invalidate requests from the previous chat, even while hidden.
-            loadToken += 1;
-        }
+        clearTimeout(refreshTimer);
+        refreshTimer = setTimeout(refreshIfVisible, 250);
+    };
+    eventSource.on(event_types.CHAT_CHANGED, () => {
+        clearTimeout(refreshTimer);
+        dropActiveCache();
+        refreshIfVisible();
     });
-    eventSource.on(event_types.MESSAGE_EDITED, dropActiveCache);
-    eventSource.on(event_types.MESSAGE_DELETED, dropActiveCache);
-    eventSource.on(event_types.MESSAGE_UPDATED, dropActiveCache);
-    eventSource.on(event_types.MESSAGE_SWIPED, dropActiveCache);
-    eventSource.on(event_types.CHAT_DELETED, (name) => {
-        if (!name) {
-            return;
-        }
-        const file = String(name).endsWith('.jsonl') ? String(name) : `${name}.jsonl`;
-        cache.delete(file);
-        cache.delete(String(name));
-    });
+    for (const name of ['MESSAGE_EDITED', 'MESSAGE_DELETED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_SENT', 'MESSAGE_RECEIVED']) {
+        if (event_types[name]) eventSource.on(event_types[name], changed);
+    }
+    // Imports and renames do not say which cached files moved, so read them all again.
+    for (const name of ['CHAT_DELETED', 'GROUP_CHAT_DELETED', 'CHAT_RENAMED', 'CHAT_IMPORTED']) {
+        if (!event_types[name]) continue;
+        eventSource.on(event_types[name], () => {
+            cache.clear();
+            changed();
+        });
+    }
 }
 
 /**
@@ -317,16 +345,28 @@ async function openTimeline(reload) {
 
     const context = getContext();
     const file = activeFileName(context);
-    const live = Array.isArray(context.chat) ? context.chat : [];
+    // A copy: the matcher notices a new array, and SillyTavern edits its own in place.
+    const live = Array.isArray(context.chat) ? context.chat.slice() : [];
     if (file && live.length > 0) {
         session.chats[file] = live;
         session.metas[file] = { mainChat: context.chatMetadata?.main_chat || null };
+    }
+    // Chats already read for this card paint at once, so a refresh keeps the reader's place.
+    const prefix = cacheKey(context, '');
+    for (const [key, entry] of cache) {
+        const name = key.startsWith(prefix) ? key.slice(prefix.length) : null;
+        if (name && name !== file) {
+            session.chats[name] = entry.messages;
+            session.metas[name] = { mainChat: entry.mainChat || null };
+        }
     }
 
     showDock();
     const mounted = ensureView();
     const depth = Math.max(0, live.length - 1);
     mounted.update({
+        scope: cardScope(context),
+        group: !context.characterId,
         chats: session.chats,
         metas: session.metas,
         activeFile: file,
@@ -354,6 +394,14 @@ async function openTimeline(reload) {
         return;
     }
 
+    const listed = new Set(list.map(item => item?.file_name));
+    for (const name of Object.keys(session.chats)) {
+        if (name !== file && !listed.has(name)) {
+            delete session.chats[name];
+            delete session.metas[name];
+        }
+    }
+
     const pending = list.filter(item => item?.file_name && item.file_name !== file);
     if (pending.length === 0) {
         mounted.update({ chats: session.chats, metas: session.metas, loadingLabel: '', ...colors() });
@@ -361,37 +409,55 @@ async function openTimeline(reload) {
     }
 
     let done = 0;
+    let failed = 0;
+    let paint = null;
+    const draw = () => {
+        clearTimeout(paint);
+        paint = null;
+        if (token !== loadToken) return;
+        const left = pending.length - done - failed;
+        mounted.update({
+            chats: session.chats,
+            metas: session.metas,
+            loadingLabel: left ? `Loaded ${done} of ${pending.length} other chats`
+                : failed ? `${failed} chats could not be read` : '',
+            ...colors(),
+        });
+    };
     await pool(pending, 4, async (item) => {
         if (token !== loadToken) {
             return;
         }
         const stamp = `${item.file_size || ''}|${item.last_mes || ''}`;
-        const cached = cache.get(item.file_name);
+        const key = cacheKey(context, item.file_name);
+        const cached = cache.get(key);
         let loaded = cached && stamp !== '|' && cached.stamp === stamp ? cached : null;
         if (!loaded) {
             try {
-                const fetched = await fetchChat(getContext(), item.file_name);
+                const fetched = await fetchChat(context, item.file_name);
                 if (fetched) {
                     loaded = { stamp, messages: fetched.messages, mainChat: fetched.mainChat };
-                    cache.set(item.file_name, loaded);
+                    // Drop results that arrive after a card switch.
+                    if (token === loadToken) cache.set(key, loaded);
                 }
             } catch (error) {
                 console.error(error);
             }
         }
-        if (!loaded || token !== loadToken) {
+        if (token !== loadToken) {
             return;
         }
-        session.chats[item.file_name] = loaded.messages;
-        session.metas[item.file_name] = { mainChat: loaded.mainChat || null };
-        done += 1;
-        mounted.update({
-            chats: session.chats,
-            metas: session.metas,
-            loadingLabel: done < pending.length ? `Loaded ${done} of ${pending.length} other chats` : '',
-            ...colors(),
-        });
+        if (loaded) {
+            session.chats[item.file_name] = loaded.messages;
+            session.metas[item.file_name] = { mainChat: loaded.mainChat || null };
+            done += 1;
+        } else {
+            failed += 1;
+        }
+        // Batch redraws: several files often arrive together.
+        paint ||= setTimeout(draw, 150);
     });
+    draw();
 }
 
 function slashCommandHandler(_, reload) {
