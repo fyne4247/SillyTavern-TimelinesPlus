@@ -295,5 +295,29 @@ test('branch lanes alternate around the main path without sharing lanes', () => 
     const { dots } = layoutChart(chart, chats, [], 'main.jsonl');
     assert.equal(dots.find(dot => dot.depth === 0).lane, 0);
     const tails = Object.keys(metas).map(file => dots.find(dot => dot.file === file && dot.text.startsWith('tail-')));
-    assert.deepEqual(tails.map(dot => dot.lane), [1, -1, 2, -2]);
+    assert.deepEqual(tails.map(dot => dot.lane), [2, -2, 1, -1]);
+});
+
+test('nested forks keep A and F adjacent without crossing earlier splits', () => {
+    const c = chain(237, 'main');
+    const fork = (base, shared, end, label) => base.slice(0, shared).concat(chain(end - shared, label));
+    const a = fork(c, 186, 297, 'a');
+    const chats = {
+        'C.jsonl': c, 'A.jsonl': a, 'B.jsonl': fork(c, 159, 241, 'b'),
+        'D.jsonl': fork(c, 111, 145, 'd'), 'E.jsonl': fork(c, 184, 185, 'e'),
+        'F.jsonl': fork(a, 187, 197, 'f'),
+    };
+    const metas = Object.fromEntries(Object.keys(chats).filter(f => f !== 'C.jsonl').map(f => [f, { mainChat: 'C' }]));
+    const chart = buildChart(chats, 'C.jsonl', metas);
+    for (const expanded of [[], chart.nodes.map(n => n.id)]) {
+        const { dots } = layoutChart(chart, chats, expanded, 'C.jsonl');
+        const order = dots.filter(d => d.depth === chats[d.file].length - 1)
+            .sort((a, b) => a.lane - b.lane).map(d => d.file[0]).join('');
+        assert.equal([...order].sort().join(''), 'ABCDEF');
+        // Each shared subtree must occupy one uninterrupted block.
+        for (const group of ['AF', 'AFC', 'AFCE', 'AFCEB']) {
+            const lanes = [...group].map(file => order.indexOf(file));
+            assert.equal(Math.max(...lanes) - Math.min(...lanes) + 1, group.length, order);
+        }
+    }
 });
