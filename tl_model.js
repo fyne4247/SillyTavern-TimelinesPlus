@@ -1376,31 +1376,36 @@ export function crossRoutes(chart, file, index) {
 export function layoutChart(chart, chats, expanded = [], activeFile = null) {
     const expandedSet = expanded instanceof Set ? expanded : new Set(expanded || []);
     const laneOf = new Map();
-    let cursor = 1;
-    const takeLane = () => {
-        const lane = Math.ceil(cursor / 2) * (cursor % 2 ? 1 : -1);
-        cursor += 1;
-        return lane;
-    };
-    (chart.roots || []).forEach((root, n) => {
-        const stack = [[root, n === 0 ? 0 : takeLane()]];
-        laneOf.set(root.id, stack[0][1]);
-        while (stack.length) {
-            const [node, lane] = stack.pop();
-            let keptRun = false;
-            const children = [];
-            for (const id of node.childIds || []) {
+    // Reserve sides at each fork, but assign columns from the inside out.
+    // Finish the straight path first so later forks fit inside earlier ones.
+    let left = 0;
+    let right = 0;
+    let nextSide = 1;
+    const stack = (chart.roots || []).map((node, index) => ({
+        node, side: index ? (index % 2 ? 1 : -1) : 0,
+    })).reverse();
+    while (stack.length) {
+        const { node, side } = stack.pop();
+        const lane = side === 0 ? 0 : side > 0 ? ++right : --left;
+        let current = node;
+        while (current) {
+            laneOf.set(current.id, lane);
+            let continuation = null;
+            for (const id of current.childIds || []) {
                 const child = chart.byId.get(id);
-                if (!child || laneOf.has(id)) continue;
-                let next = lane;
-                if (!keptRun && child.kind === 'run') keptRun = true;
-                else next = takeLane();
-                laneOf.set(id, next);
-                children.push([child, next]);
+                // Secondary parents draw joins but do not position the child.
+                if (!child || child.parentId !== current.id) continue;
+                if (!continuation && child.kind === 'run') {
+                    continuation = child;
+                } else {
+                    // Keep every descendant on its parent's side of the trunk.
+                    stack.push({ node: child, side: side || nextSide });
+                    if (!side) nextSide *= -1;
+                }
             }
-            stack.push(...children.reverse());
+            current = continuation;
         }
-    });
+    }
 
     /** @type {Map<string, object>} */
     const dotAt = new Map();
@@ -1461,7 +1466,7 @@ export function layoutChart(chart, chats, expanded = [], activeFile = null) {
         dot.row = rowOf.get(dot.vpos);
     }
 
-    return { dots, edges, laneCount: Math.max(cursor, 1), rowCount: positions.length };
+    return { dots, edges, laneCount: right - left + 1, rowCount: positions.length };
 }
 
 export function buildFlow(chats, activeFile, metas = {}) {
