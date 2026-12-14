@@ -110,6 +110,10 @@ export function mountTimeline(root, handlers) {
         root.classList.add('tlp-root');
         root.classList.toggle('is-popped', state.popped);
         const location = state.selected && drawn.chart.locate(state.selected.file, state.selected.index);
+        // The selected message can drop off the chart (saved links only, a
+        // file gone after a refresh). Forget it, or hover previews stay off
+        // with no bubble to close.
+        if (!location) state.selected = null;
         root.classList.toggle('has-message', Boolean(location));
         if (state.userColor) root.style.setProperty('--tlp-user', state.userColor);
         if (state.charColor) root.style.setProperty('--tlp-char', state.charColor);
