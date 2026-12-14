@@ -488,6 +488,17 @@ test('a shared stretch between two different endings is listed, not rejoined', (
     assert.deepEqual(chart.crossLinks.map(link => [link.type, link.length, link.a.index, link.b.index]), [['apart', 5, 8, 9]]);
 });
 
+test('a copied later half joins a range two other files share, whatever the file names', () => {
+    const body = story('s', 1, 12);
+    for (const name of ['A.jsonl', 'Z.jsonl']) {
+        const chats = { 'B.jsonl': body, 'C.jsonl': copy(body), [name]: copy(body.slice(6)) };
+        const chart = buildChart(chats, 'B.jsonl');
+        assert.ok(shared(chart, name, 0, 'B.jsonl', 6), name);
+        assert.ok(shared(chart, name, 5, 'C.jsonl', 11), name);
+        assert.deepEqual(chart.crossLinks, [], name);
+    }
+});
+
 test('an edited or deleted old message is a detour, not two copies of the chat', () => {
     const original = story('m', 1, 40);
     const edited = copy(original);
