@@ -684,7 +684,16 @@ export function familyOf(chats, activeFile, metas = {}, options = {}) {
 
 /**
  * Union-find over every (file, message) position of the family. A union is kept
- * only while the result still reads as one ordered story for every file.
+ * only while the result still reads as one ordered story for every file:
+ * 1. no group holds two messages of one file,
+ * 2. two files that part and meet again agree up to the end of one of them,
+ * 3. the groups, ordered by each file's message order, have no cycle.
+ *
+ * Every accepted state meets all three, so a candidate stretch is checked
+ * against only what it changes: the two groups of each union, the file pairs
+ * those unions touch, and a cycle search bounded by a topological order of the
+ * groups that is kept up to date as they merge. A refused stretch is undone
+ * from a write log.
  */
 function mergePositions(source, files, relation) {
     const offset = new Map();
@@ -693,21 +702,56 @@ function mergePositions(source, files, relation) {
         offset.set(file, total);
         total += source[file].length;
     }
+    const count = files.length;
     const fileOf = new Int32Array(total);
-    files.forEach((file, n) => fileOf.fill(n, offset.get(file), offset.get(file) + source[file].length));
-    let parent = new Int32Array(total);
-    for (let i = 0; i < total; i += 1) parent[i] = i;
-    const find = (x) => {
-        while (parent[x] !== x) {
-            parent[x] = parent[parent[x]];
-            x = parent[x];
+    const fileStart = new Int32Array(count);
+    const fileEnd = new Int32Array(count);
+    files.forEach((file, n) => {
+        fileStart[n] = offset.get(file);
+        fileEnd[n] = fileStart[n] + source[file].length;
+        fileOf.fill(n, fileStart[n], fileEnd[n]);
+    });
+    const atEnd = x => x + 1 === fileEnd[fileOf[x]];
+
+    // Writes made while a candidate is on trial, so a refusal can undo them.
+    const logArray = [];
+    const logIndex = [];
+    const logValue = [];
+    let logging = false;
+    const write = (array, index, value) => {
+        if (logging) {
+            logArray.push(array);
+            logIndex.push(index);
+            logValue.push(array[index]);
         }
+        array[index] = value;
+    };
+    const undo = () => {
+        for (let i = logArray.length - 1; i >= 0; i -= 1) logArray[i][logIndex[i]] = logValue[i];
+        logArray.length = logIndex.length = logValue.length = 0;
+    };
+    const commit = () => {
+        logArray.length = logIndex.length = logValue.length = 0;
+    };
+
+    // Groups: union by size, members kept as a linked list from the root.
+    const parent = new Int32Array(total);
+    const size = new Int32Array(total).fill(1);
+    const memberNext = new Int32Array(total).fill(-1);
+    const memberTail = new Int32Array(total);
+    for (let i = 0; i < total; i += 1) parent[i] = memberTail[i] = i;
+    const find = (x) => {
+        while (parent[x] !== x) x = parent[x];
         return x;
     };
-    const union = (x, y) => {
-        const a = find(x);
-        const b = find(y);
-        if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+    /** Joins two roots and returns the surviving one. */
+    const link = (x, y) => {
+        const [big, small] = size[x] > size[y] || (size[x] === size[y] && x < y) ? [x, y] : [y, x];
+        write(parent, small, big);
+        write(size, big, size[big] + size[small]);
+        write(memberNext, memberTail[big], small);
+        write(memberTail, big, memberTail[small]);
+        return big;
     };
 
     // Saved relationships share their opening, however short.
@@ -732,66 +776,318 @@ function mergePositions(source, files, relation) {
             }
             for (const same of next.values()) {
                 if (same.length < 2) continue;
-                for (const file of same) union(offset.get(same[0]) + depth, offset.get(file) + depth);
+                for (const file of same) {
+                    const x = find(offset.get(same[0]) + depth);
+                    const y = find(offset.get(file) + depth);
+                    if (x !== y) link(x, y);
+                }
                 queue.push([same, depth + 1]);
             }
         }
     }
 
-    const consistent = () => {
-        const members = new Map();
-        for (let x = 0; x < total; x += 1) {
-            const root = find(x);
-            const list = members.get(root);
-            if (!list) members.set(root, [x]);
-            else if (fileOf[list[list.length - 1]] === fileOf[x]) return false;
-            else list.push(x);
+    // Shared stretch of every file pair: count, first and last position in each.
+    const pairIndex = (f, g) => f * count - ((f * (f + 1)) >> 1) + (g - f - 1);
+    const pairs = Math.max(0, (count * (count - 1)) >> 1);
+    let shared;
+    let firstLow;
+    let firstHigh;
+    let lastLow;
+    let lastHigh;
+    // Scratch copies for working out a stretch before trying it.
+    let dryStamp;
+    let dryShared;
+    let dryFirstLow;
+    let dryFirstHigh;
+    let dryLastLow;
+    let dryLastHigh;
+    let dryTrial = 0;
+    const addShared = (x, y) => {
+        let low = x;
+        let high = y;
+        if (fileOf[x] > fileOf[y]) {
+            low = y;
+            high = x;
         }
-        // Two files may part and meet again only when they then agree up to
-        // the end of one of them, as after an edited or deleted message.
-        // Otherwise a rejoin would draw a route into an ending neither has.
-        const shared = new Map();
-        for (const list of members.values()) {
-            for (let i = 0; i < list.length; i += 1) {
-                for (let j = i + 1; j < list.length; j += 1) {
-                    const key = fileOf[list[i]] * files.length + fileOf[list[j]];
-                    let pair = shared.get(key);
-                    if (!pair) shared.set(key, pair = { count: 0, i: list[i], j: list[j], maxI: list[i], maxJ: list[j] });
-                    pair.count += 1;
-                    pair.i = Math.min(pair.i, list[i]);
-                    pair.j = Math.min(pair.j, list[j]);
-                    pair.maxI = Math.max(pair.maxI, list[i]);
-                    pair.maxJ = Math.max(pair.maxJ, list[j]);
+        const k = pairIndex(fileOf[low], fileOf[high]);
+        if (shared[k] === 0) {
+            firstLow[k] = lastLow[k] = low;
+            firstHigh[k] = lastHigh[k] = high;
+        } else {
+            if (low < firstLow[k]) firstLow[k] = low;
+            if (high < firstHigh[k]) firstHigh[k] = high;
+            if (low > lastLow[k]) lastLow[k] = low;
+            if (high > lastHigh[k]) lastHigh[k] = high;
+        }
+        shared[k] += 1;
+    };
+    // Two files may part and meet again only when they then agree up to
+    // the end of one of them, as after an edited or deleted message.
+    // Otherwise a rejoin would draw a route into an ending neither has.
+    const stretchOk = (n, low, high, lastL, lastH) => (lastL - low + 1 === n && lastH - high + 1 === n)
+        || atEnd(lastL) || atEnd(lastH);
+
+    // Topological order of the groups: a linked list with increasing labels.
+    const SPACING = 1024;
+    let label;
+    let before;
+    let after;
+    let head;
+    let forwardSeen;
+    let backwardSeen;
+    /** Null until the first candidate needs a trial; most rebuilds never do. */
+    let broken = null;
+    const prepare = () => {
+        shared = new Int32Array(pairs);
+        firstLow = new Int32Array(pairs);
+        firstHigh = new Int32Array(pairs);
+        lastLow = new Int32Array(pairs);
+        lastHigh = new Int32Array(pairs);
+        dryStamp = new Int32Array(pairs);
+        dryShared = new Int32Array(pairs);
+        dryFirstLow = new Int32Array(pairs);
+        dryFirstHigh = new Int32Array(pairs);
+        dryLastLow = new Int32Array(pairs);
+        dryLastHigh = new Int32Array(pairs);
+        const roots = [];
+        for (let x = 0; x < total; x += 1) {
+            if (parent[x] !== x) continue;
+            roots.push(x);
+            for (let p = x; p !== -1; p = memberNext[p]) {
+                for (let q = memberNext[p]; q !== -1; q = memberNext[q]) addShared(p, q);
+            }
+        }
+        broken = false;
+        for (let k = 0; k < pairs; k += 1) {
+            if (shared[k] && !stretchOk(shared[k], firstLow[k], firstHigh[k], lastLow[k], lastHigh[k])) broken = true;
+        }
+        label = new Float64Array(total);
+        before = new Int32Array(total).fill(-1);
+        after = new Int32Array(total).fill(-1);
+        head = new Int32Array(1).fill(-1);
+        forwardSeen = new Int32Array(total);
+        backwardSeen = new Int32Array(total);
+        const incoming = new Int32Array(total);
+        for (let x = 0; x + 1 < total; x += 1) {
+            if (fileOf[x] === fileOf[x + 1]) incoming[find(x + 1)] += 1;
+        }
+        const ready = roots.filter(root => incoming[root] === 0);
+        let last = -1;
+        let placed = 0;
+        while (ready.length) {
+            const root = ready.pop();
+            label[root] = placed * SPACING;
+            placed += 1;
+            before[root] = last;
+            if (last === -1) head[0] = root;
+            else after[last] = root;
+            last = root;
+            for (let p = root; p !== -1; p = memberNext[p]) {
+                if (p + 1 < fileEnd[fileOf[p]]) {
+                    const to = find(p + 1);
+                    incoming[to] -= 1;
+                    if (incoming[to] === 0) ready.push(to);
                 }
             }
         }
-        const atEnd = x => x + 1 === total || fileOf[x + 1] !== fileOf[x];
-        for (const pair of shared.values()) {
-            const oneStretch = pair.maxI - pair.i + 1 === pair.count && pair.maxJ - pair.j + 1 === pair.count;
-            if (!oneStretch && !atEnd(pair.maxI) && !atEnd(pair.maxJ)) return false;
+        if (placed !== roots.length) broken = true;
+    };
+    const unlink = (x) => {
+        if (before[x] === -1) write(head, 0, after[x]);
+        else write(after, before[x], after[x]);
+        if (after[x] !== -1) write(before, after[x], before[x]);
+        write(before, x, -1);
+        write(after, x, -1);
+    };
+    const relabel = () => {
+        let placed = 0;
+        for (let x = head[0]; x !== -1; x = after[x]) {
+            write(label, x, placed * SPACING);
+            placed += 1;
         }
-        // No cycles: contradictory orderings stay separate.
-        const incoming = new Map([...members.keys()].map(root => [root, 0]));
-        const next = new Map();
-        for (let x = 0; x < total; x += 1) {
-            if (x + 1 >= total || fileOf[x] !== fileOf[x + 1]) continue;
-            const from = find(x);
-            const to = find(x + 1);
-            if (!next.has(from)) next.set(from, []);
-            next.get(from).push(to);
-            incoming.set(to, incoming.get(to) + 1);
+    };
+    /** Moves `block` (in order) so that it sits between `left` and `right`, which are neighbours or -1. */
+    const place = (block, left, right) => {
+        for (const x of block) unlink(x);
+        let prev = left;
+        for (const x of block) {
+            write(before, x, prev);
+            if (prev === -1) write(head, 0, x);
+            else write(after, prev, x);
+            prev = x;
         }
-        const ready = [...incoming].filter(([, count]) => count === 0).map(([root]) => root);
-        let visited = 0;
-        while (ready.length) {
-            const root = ready.pop();
-            visited += 1;
-            for (const to of next.get(root) || []) {
-                incoming.set(to, incoming.get(to) - 1);
-                if (incoming.get(to) === 0) ready.push(to);
+        write(after, prev, right);
+        if (right !== -1) write(before, right, prev);
+        const lo = left === -1 ? label[right] - (block.length + 1) * SPACING : label[left];
+        const hi = right === -1 ? label[left] + (block.length + 1) * SPACING : label[right];
+        const step = (hi - lo) / (block.length + 1);
+        let previous = lo;
+        let fits = true;
+        block.forEach((x, i) => {
+            const value = lo + step * (i + 1);
+            if (!(value > previous && value < hi)) fits = false;
+            write(label, x, value);
+            previous = value;
+        });
+        if (!fits) relabel();
+    };
+
+    // Cycle search, both ways at once, within the labels between the two groups.
+    let search = 0;
+    /**
+     * Whether `low` and `high` (label[low] < label[high]) can merge without a
+     * cycle. If so, moves the groups found so that the two become neighbours.
+     */
+    const reorderForMerge = (low, high) => {
+        search += 1;
+        const forward = [low];
+        const backward = [high];
+        const forwardFound = [low];
+        const backwardFound = [high];
+        forwardSeen[low] = search;
+        backwardSeen[high] = search;
+        const top = label[high];
+        const bottom = label[low];
+        for (;;) {
+            if (!forward.length) {
+                // Everything after `low` that comes before `high` moves after it.
+                forwardFound.sort((x, y) => label[x] - label[y]);
+                place(forwardFound, high, after[high]);
+                return true;
+            }
+            if (!backward.length) {
+                backwardFound.sort((x, y) => label[x] - label[y]);
+                const left = before[low];
+                place(backwardFound, left, low);
+                return true;
+            }
+            const u = forward.pop();
+            for (let p = u; p !== -1; p = memberNext[p]) {
+                if (p + 1 >= fileEnd[fileOf[p]]) continue;
+                const to = find(p + 1);
+                if (to === high || backwardSeen[to] === search) return false;
+                if (label[to] < top && forwardSeen[to] !== search) {
+                    forwardSeen[to] = search;
+                    forward.push(to);
+                    forwardFound.push(to);
+                }
+            }
+            const v = backward.pop();
+            for (let p = v; p !== -1; p = memberNext[p]) {
+                if (p - 1 < fileStart[fileOf[p]]) continue;
+                const from = find(p - 1);
+                if (from === low || forwardSeen[from] === search) return false;
+                if (label[from] > bottom && backwardSeen[from] !== search) {
+                    backwardSeen[from] = search;
+                    backward.push(from);
+                    backwardFound.push(from);
+                }
             }
         }
-        return visited === members.size;
+    };
+
+    const fileMark = new Int32Array(count);
+    let markStamp = 0;
+    /** Merges the groups of x and y if all three rules still hold for the result so far. */
+    const merge = (x, y) => {
+        const a = find(x);
+        const b = find(y);
+        if (a === b) return true;
+        markStamp += 1;
+        for (let p = a; p !== -1; p = memberNext[p]) fileMark[fileOf[p]] = markStamp;
+        for (let p = b; p !== -1; p = memberNext[p]) if (fileMark[fileOf[p]] === markStamp) return false;
+        const [low, high] = label[a] < label[b] ? [a, b] : [b, a];
+        if (!reorderForMerge(low, high)) return false;
+        // The two are now neighbours; the survivor keeps its place.
+        const root = link(a, b);
+        unlink(root === a ? b : a);
+        return true;
+    };
+
+    /** Stretches accepted so far. */
+    let accepted = 0;
+    /** Tries one stretch. Leaves the state as it was if any rule fails. */
+    const attempt = (pair, run) => {
+        if (broken === null) prepare();
+        if (broken) return false;
+        const a = offset.get(pair.a) + run.a;
+        const b = offset.get(pair.b) + run.b;
+        // The pair's own stretch after this run is known in advance.
+        const [lowFile, highFile, lowStart, highStart] = fileOf[a] < fileOf[b]
+            ? [fileOf[a], fileOf[b], a, b] : [fileOf[b], fileOf[a], b, a];
+        const k = pairIndex(lowFile, highFile);
+        let n = shared[k];
+        let firstL = n ? firstLow[k] : Infinity;
+        let firstH = n ? firstHigh[k] : Infinity;
+        let lastL = n ? lastLow[k] : -1;
+        let lastH = n ? lastHigh[k] : -1;
+        for (let i = 0; i < run.length; i += 1) {
+            if (find(lowStart + i) === find(highStart + i)) continue;
+            n += 1;
+            firstL = Math.min(firstL, lowStart + i);
+            firstH = Math.min(firstH, highStart + i);
+            lastL = Math.max(lastL, lowStart + i);
+            lastH = Math.max(lastH, highStart + i);
+        }
+        if (!stretchOk(n, firstL, firstH, lastL, lastH)) return false;
+        // So is every other pair's: as long as rule 1 holds, each union joins
+        // two groups as they are now. Most refusals end here, before any union,
+        // and an accepted stretch takes these figures as they are.
+        dryTrial += 1;
+        const dryList = [];
+        for (let i = 0; i < run.length; i += 1) {
+            const x = find(a + i);
+            const y = find(b + i);
+            if (x === y) continue;
+            for (let p = x; p !== -1; p = memberNext[p]) {
+                for (let q = y; q !== -1; q = memberNext[q]) {
+                    const low = fileOf[p] < fileOf[q] ? p : q;
+                    const high = low === p ? q : p;
+                    const j = pairIndex(fileOf[low], fileOf[high]);
+                    if (dryStamp[j] !== dryTrial) {
+                        dryStamp[j] = dryTrial;
+                        dryList.push(j);
+                        dryShared[j] = shared[j];
+                        dryFirstLow[j] = firstLow[j];
+                        dryFirstHigh[j] = firstHigh[j];
+                        dryLastLow[j] = lastLow[j];
+                        dryLastHigh[j] = lastHigh[j];
+                    }
+                    if (dryShared[j] === 0) {
+                        dryFirstLow[j] = dryLastLow[j] = low;
+                        dryFirstHigh[j] = dryLastHigh[j] = high;
+                    } else {
+                        if (low < dryFirstLow[j]) dryFirstLow[j] = low;
+                        if (high < dryFirstHigh[j]) dryFirstHigh[j] = high;
+                        if (low > dryLastLow[j]) dryLastLow[j] = low;
+                        if (high > dryLastHigh[j]) dryLastHigh[j] = high;
+                    }
+                    dryShared[j] += 1;
+                }
+            }
+        }
+        for (const j of dryList) {
+            if (!stretchOk(dryShared[j], dryFirstLow[j], dryFirstHigh[j], dryLastLow[j], dryLastHigh[j])) return false;
+        }
+
+        logging = true;
+        let ok = true;
+        for (let i = 0; i < run.length && ok; i += 1) ok = merge(a + i, b + i);
+        logging = false;
+        if (!ok) {
+            undo();
+            return false;
+        }
+        commit();
+        for (const j of dryList) {
+            shared[j] = dryShared[j];
+            firstLow[j] = dryFirstLow[j];
+            firstHigh[j] = dryFirstHigh[j];
+            lastLow[j] = dryLastLow[j];
+            lastHigh[j] = dryLastHigh[j];
+        }
+        accepted += 1;
+        return true;
     };
 
     const crossLinks = [];
@@ -810,24 +1106,28 @@ function mergePositions(source, files, relation) {
     candidates.sort((x, y) => y.run.score - x.run.score || y.run.agree - x.run.agree
         || x.pair.a.localeCompare(y.pair.a) || x.pair.b.localeCompare(y.pair.b) || x.run.a - y.run.a);
     // A stretch refused on one pass can become valid once a later one reaches
-    // the end of a file, so retry until nothing changes.
+    // the end of a file, so retry until nothing changes. A refused stretch is
+    // tried again only if something was merged since; otherwise its answer
+    // would be the same.
     let waiting = candidates;
     for (let progress = true; progress;) {
         progress = false;
         const refused = [];
         for (const candidate of waiting) {
+            if (candidate.refusedAt === accepted) {
+                refused.push(candidate);
+                continue;
+            }
             const { pair, run } = candidate;
             const a = offset.get(pair.a) + run.a;
             const b = offset.get(pair.b) + run.b;
             let merged = true;
             for (let k = 0; k < run.length && merged; k += 1) merged = find(a + k) === find(b + k);
             if (merged) continue;
-            const before = parent.slice();
-            for (let k = 0; k < run.length; k += 1) union(a + k, b + k);
-            if (consistent()) {
+            if (attempt(pair, run)) {
                 progress = true;
             } else {
-                parent = before;
+                candidate.refusedAt = accepted;
                 refused.push(candidate);
             }
         }
@@ -838,7 +1138,9 @@ function mergePositions(source, files, relation) {
         if (!offset.has(pair.a) || !offset.has(pair.b)) continue;
         for (const run of pair.ambiguous) note('ambiguous', pair.a, pair.b, run);
     }
-    return { offset, find, crossLinks };
+    const rootOf = new Int32Array(total);
+    for (let x = 0; x < total; x += 1) rootOf[x] = find(x);
+    return { offset, find: x => rootOf[x], crossLinks };
 }
 
 /**
@@ -862,6 +1164,29 @@ export function buildChart(chats, activeFile, metas = {}, options = {}) {
         return empty;
     }
     const files = related.slice().sort();
+    return { ...empty, ...familyChart(source, files, relation, options.infer !== false) };
+}
+
+/**
+ * The drawn part of one family's chart. SillyTavern asks for a new chart on
+ * every message and while other chats load, so the last one is kept in the
+ * match cache and reused while every file in the family is the same array
+ * (a changed file is a new array, and so has a new `fileInfo`).
+ */
+function familyChart(source, files, relation, infer) {
+    const infos = files.map(file => fileInfo(relation.cache, source[file]));
+    const links = files.map(file => [...(relation.links.get(file) || [])].sort().join('\u0001')).join('\u0002');
+    const last = relation.cache.chart;
+    if (last && last.infer === infer && last.links === links && last.files.length === files.length
+        && last.files.every((file, i) => file === files[i] && last.infos[i] === infos[i])) {
+        return last.body;
+    }
+    const body = drawFamily(source, files, relation);
+    relation.cache.chart = { files, infos, links, infer, body };
+    return body;
+}
+
+function drawFamily(source, files, relation) {
     const { offset, find, crossLinks } = mergePositions(source, files, relation);
 
     /** @type {Map<number, {members: [string, number][], next: Set<number>, prev: Set<number>}>} */
@@ -1002,7 +1327,7 @@ export function buildChart(chats, activeFile, metas = {}, options = {}) {
     };
     for (const list of spans.values()) list.sort((a, b) => a.start - b.start);
 
-    return { ...empty, nodes, roots, byId, crossLinks, locate };
+    return { nodes, roots, byId, crossLinks, locate };
 }
 
 /**

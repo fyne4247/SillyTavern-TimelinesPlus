@@ -110,3 +110,18 @@ Choices the plan left open:
 | 20 files, repeated short replies | 11 → 65 ms | 6 → 31 ms | 42 / 41 |
 
 Retained heap grew by at most about 6 MB (the baseline figures were noise around zero). In the browser, 20 files of 2,010 messages painted the open chat in 19 ms and finished in 448 ms from a local stand-in server. Twenty copies of a shared passage draw one path. Only the chat list and chat read endpoints were called.
+
+#### Many branches (2026-12-14)
+
+A review found the chart builder slow on families with many branches: every candidate stretch re-scanned every position, every file pair and the whole graph for cycles, and refused stretches were retried on every pass. `mergePositions` now checks a stretch against only what it changes. It works out every touched file pair's shared stretch before any union, keeps a topological order of the merged groups and searches for a cycle only between the two groups being joined, undoes a refused stretch from a write log, and retries a refused stretch only after something else merged. The last family chart is kept in the match cache and reused while every file in it is the same array, so the second and third rebuilds after a message cost almost nothing. Output is unchanged: the model tests pass, and a randomized comparison against the previous `tl_model.js` (13,600 generated families, each with and without inference, plus 1,100 sequences of edits rebuilt on one cache) found no difference in nodes, edges, cross-links or layout.
+
+`node --expose-gc tests/perf.mjs <8376284 tl_model.js>`, one run in a Linux container, not the owner's Mac. "New message" is the rebuild after one more message in the open chat; the rebuild with no change is now 1–20 ms in every scenario.
+
+| Scenario | Build: before → now | New message: before → now |
+| --- | --- | --- |
+| 100 branches of 1,000, unlinked copies | 7.5 s → 0.76 s | 6.7 s → 0.50 s |
+| 40 branches of 2,000, unlinked copies | 2.1 s → 0.59 s | 1.9 s → 0.23 s |
+| 40 branches of 2,000, one old edit each, linked | 24.4 s → 0.40 s | 26.0 s → 0.20 s |
+| 20 copies of 2,000, 10 old edits each, unlinked | 40.4 s → 0.30 s | 38.8 s → 0.15 s |
+
+What is left of a first build in these cases is mostly `pairRuns`, which compares every pair of files once and is cached per pair.

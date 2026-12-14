@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
     GRAPH_WINDOW,
     buildChart,
+    createMatchCache,
     crossRoutes,
     familyOf,
     buildFlow,
@@ -595,4 +596,24 @@ test('every drawn message is a real position in its own file', () => {
             for (const other of node.files) assert.equal(chats[other][node.starts[other] + offset].mes, messages[index].mes);
         }
     }
+});
+
+test('a rebuild on the same cache reuses the chart only while no file changed', () => {
+    const original = story('m', 1, 40);
+    const chats = { 'a.jsonl': original, 'b.jsonl': copy(original).concat(story('b', 41, 45)) };
+    const cache = createMatchCache();
+    const first = buildChart(chats, 'a.jsonl', {}, { cache });
+    assert.equal(buildChart(chats, 'a.jsonl', {}, { cache }).nodes, first.nodes);
+    // An edit arrives as a new array, as index.js copies the open chat.
+    const edited = copy(original);
+    edited[9] = { ...edited[9], mes: 'fixed typo' };
+    const next = { ...chats, 'a.jsonl': edited };
+    const rebuilt = buildChart(next, 'a.jsonl', {}, { cache });
+    assert.notEqual(rebuilt.nodes, first.nodes);
+    assert.deepEqual(at(rebuilt, 'a.jsonl', 9).files, ['a.jsonl']);
+    assert.deepEqual(rebuilt.nodes.map(node => [node.id, node.files, node.length]),
+        buildChart(next, 'a.jsonl').nodes.map(node => [node.id, node.files, node.length]));
+    // Saved links only is its own chart.
+    const savedOnly = buildChart(next, 'a.jsonl', {}, { cache, infer: false });
+    assert.deepEqual(savedOnly.related, ['a.jsonl']);
 });
