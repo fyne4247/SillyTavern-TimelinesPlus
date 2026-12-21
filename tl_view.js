@@ -270,7 +270,7 @@ export function mountTimeline(root, handlers) {
         button.style.left = `${(dot.lane + maxLane) * COL + 8}px`;
         button.style.top = `${dot.row * ROW + 4}px`;
         const note = `${dot.joins ? `, ${here.parentIds.length} histories join here` : ''}${current ? ', You are here' : ''}`;
-        button.setAttribute('aria-label', `${dot.name || 'Message'}, message ${dot.depth + 1} of ${displayFileName(dot.file)}${note}`);
+        button.setAttribute('aria-label', `${dot.name || 'Message'}, message ${dot.depth} of ${displayFileName(dot.file)}${note}`);
         if (current) button.setAttribute('aria-current', 'true');
         const orb = el('span', 'tlp-orb');
         const face = dot.isUser ? state.userAvatar : state.charAvatar;
@@ -279,7 +279,7 @@ export function mountTimeline(root, handlers) {
             orb.classList.add('has-face');
         }
         const num = el('span', 'tlp-num');
-        num.textContent = String(dot.depth + 1);
+        num.textContent = String(dot.depth);
         button.append(orb, num);
         button.addEventListener('mouseenter', (event) => {
             if (state.selected) return;
@@ -327,7 +327,7 @@ export function mountTimeline(root, handlers) {
         bubble.setAttribute('role', 'region');
         bubble.setAttribute('aria-label', 'Selected message');
         const who = el('div', 'tlp-who');
-        who.textContent = `${message.name || (message.is_user ? 'You' : 'Character')} · ${index + 1}`;
+        who.textContent = `${message.name || (message.is_user ? 'You' : 'Character')} · ${index}`;
         if (index === (state.chats[file]?.length || 0) - 1) who.textContent += ` · ${displayFileName(file)} stops here`;
         const body = el('div', 'tlp-bubble-text');
         body.textContent = text;
@@ -341,7 +341,7 @@ export function mountTimeline(root, handlers) {
             for (const other of node.files) {
                 const entry = document.createElement('option');
                 entry.value = other;
-                entry.textContent = `${displayFileName(other)} · ${node.starts[other] + offset + 1}${other === state.openFile ? ' (open)' : ''}`;
+                entry.textContent = `${displayFileName(other)} · ${node.starts[other] + offset}${other === state.openFile ? ' (open)' : ''}`;
                 list.append(entry);
             }
             list.value = file;
@@ -383,7 +383,7 @@ export function mountTimeline(root, handlers) {
         const route = (target, index, files, evidence) => {
             const others = files.map(displayFileName).join(', ');
             const preview = previewText(state.chats[target]?.[index]?.mes, 80) || 'Empty message';
-            const entry = button(`${others} · message ${index + 1}${evidence ? ` · ${evidence}` : ''} — ${preview}`,
+            const entry = button(`${others} · message ${index}${evidence ? ` · ${evidence}` : ''} — ${preview}`,
                 () => select(target, index));
             entry.classList.add('tlp-route');
             if (files.includes(state.openFile)) entry.classList.add('is-current');
@@ -423,7 +423,7 @@ export function mountTimeline(root, handlers) {
 
     function renderHover(hover, event) {
         const tip = el('div', 'tlp-hover');
-        tip.textContent = hover.name ? `${hover.name} · ${hover.depth + 1} — ${hover.text}` : hover.text;
+        tip.textContent = hover.name ? `${hover.name} · ${hover.depth} — ${hover.text}` : hover.text;
         if (event) {
             tip.style.left = `${Math.max(8, Math.min(event.clientX + 14, window.innerWidth - 260))}px`;
             tip.style.top = `${Math.max(8, Math.min(event.clientY + 14, window.innerHeight - 160))}px`;

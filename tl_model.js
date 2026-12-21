@@ -1365,8 +1365,8 @@ export function crossRoutes(chart, file, index) {
 
 /**
  * Places the collapsed (or partly expanded) chart on a shared grid. Rows follow
- * the merged story, the printed number is the message's place in its own file,
- * and x is the branch column.
+ * the merged story, the printed number is the message's zero-based ID in its
+ * own file, and x is the branch column.
  *
  * @param {object} chart
  * @param {Record<string, object[]>} chats

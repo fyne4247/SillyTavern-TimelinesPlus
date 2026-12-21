@@ -16,9 +16,7 @@ const saveChatDebounced = debounce(() => getContext().saveChat(), 2000);
  * a specific swipe associated with the message.
  *
  * @param {string} chatSessionName - Name of the chat session file (can include .jsonl extension).
- * @param {number} messageId - ID of the message to navigate to, in the sequential message numbering of the chat session.
- *                             This is the Cytoscape node's graph depth minus one (because both are 0-based, and the graph
- *                             has a root node, which doesn't correspond to any message).
+ * @param {number} messageId - SillyTavern's zero-based message ID in the selected chat session.
  * @param {number} [swipeId=-1] - Optional ID of a swipe associated with the message. If provided and >= 0,
  *                                the function navigates to the swipe after potentially creating a new branch.
  *                                swipeId is 0-based, but the log displays it in a 1-based format, to match the GUI.
@@ -103,7 +101,7 @@ export async function navigateToMessage(chatSessionName, messageId, swipeId = -1
                 || chat.children('.mes').length > loadedBefore;
             if (!message.is(':visible') && !madeProgress) {
                 console.warn(`Timelines: Could not reveal message ${messageId} in ${chatSessionName}. Stopping the search.`);
-                toastr.warning(`Couldn't scroll to message ${messageId + 1}.`, 'Timelines');
+                toastr.warning(`Couldn't scroll to message ${messageId}.`, 'Timelines');
                 return false;
             }
         }

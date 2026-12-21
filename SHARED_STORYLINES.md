@@ -10,19 +10,19 @@ A user may save 100 messages as a CrushOn memory and load them into a new storyl
 
 ### Example with different message numbers
 
-Assume B starts directly with copied history. Numbers below start at 1 and refer to each file's actual messages.
+Assume B starts directly with copied history. Numbers below start at 0, matching SillyTavern's message IDs in each file.
 
 ```text
-A 1–100
+A 0–99
    │
-A 101–200  =  B 1–100  =  C 1–100
-   ├── A 201–300
-   └── B 101–150  =  C 101–150
-          ├── B 151 onward
-          └── C 151 onward
+A 100–199  =  B 0–99  =  C 0–99
+   ├── A 200–299
+   └── B 100–149  =  C 100–149
+          ├── B 150 onward
+          └── C 150 onward
 ```
 
-At the first split show two different next replies, with filenames and short previews. B and C share one continuation until their next split. The shared-message picker still lists A, B and C individually. Choosing B on A's message 200 opens B's message 100. Choosing B's next reply opens B's message 101. Never invent B's participation in A's first 100 messages. A separate greeting in B shifts its numbers by one.
+At the first split show two different next replies, with filenames and short previews. B and C share one continuation until their next split. The shared-message picker still lists A, B and C individually. Choosing B on A's message 199 opens B's message 99. Choosing B's next reply opens B's message 100. Never invent B's participation in A's first 100 messages. A separate greeting in B shifts its numbers by one.
 
 ## Matching rules
 
@@ -69,7 +69,7 @@ Replace calls that combine `chosenFile()` with a single `dot.depth` with the sel
 
 In `index.js` and `tl_utils.js`, verify the opened file and target message before Open, Fork, Edit or Checkpoint proceeds. If navigation fails or the target changed, stop and refresh. Retain the asynchronous history loader and its no-progress exit. Never run an action on the previously open file after a failed switch.
 
-**Gate** — In a browser fixture, select B at A 200 and verify all four handlers receive B and index 99. Verify the first unique B reply, navigating back, an added greeting, different swipe sets, a failed open and a stale selection. Confirm the current marker, search, keyboard controls, zoom and both panel modes.
+**Gate** — In a browser fixture, select B at A 199 and verify all four handlers receive B and index 99. Verify the first unique B reply, navigating back, an added greeting, different swipe sets, a failed open and a stale selection. Confirm the current marker, search, keyboard controls, zoom and both panel modes.
 
 ### 4. Load incrementally and verify performance
 

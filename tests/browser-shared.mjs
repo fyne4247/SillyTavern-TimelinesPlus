@@ -66,6 +66,12 @@ st.load = async name => {
         edit.addEventListener('click', () => st.calls.push(['edit', st.chatId, i]));
         div.append(edit); return div;
     }));
+    if (Number.isInteger(st.omitMessageId)) {
+        chat.querySelector('[mesid="' + st.omitMessageId + '"]')?.remove();
+        const more = document.createElement('button');
+        more.id = 'show_more_messages';
+        chat.append(more);
+    }
 };
 </script>
 <script type="module">await st.load('A'); await import('${root}index.js'); st.ready = true;</script>`;
@@ -111,10 +117,12 @@ try {
     };
     const dot = (number, file = 'A') => page.getByRole('button', { name: new RegExp(`message ${number} of ${file}(,|$)`) });
     const pickB = async () => {
-        await dot(200).first().click();
+        await dot(199).first().click();
         await who.waitFor();
+        assert.match(await who.textContent(), /· 199$/);
+        assert.deepEqual(await picker.locator('option').allTextContents(), ['A · 199 (open)', 'B · 99', 'C · 99']);
         await picker.selectOption('B.jsonl');
-        assert.match(await who.textContent(), /· 100$/);
+        assert.match(await who.textContent(), /· 99$/);
     };
     const reset = async () => {
         await page.evaluate(async () => { await st.load('A'); st.calls.length = 0; });
@@ -124,13 +132,25 @@ try {
     await openTimeline();
     // Current marker sits on A's last message only.
     assert.equal(await page.locator('.tlp-dot.is-current').count(), 1);
-    assert.match(await page.locator('.tlp-dot.is-current').getAttribute('aria-label'), /message 300 of A/);
+    assert.match(await page.locator('.tlp-dot.is-current').getAttribute('aria-label'), /message 299 of A/);
+    assert.equal(await page.locator('.tlp-dot.is-current .tlp-num').textContent(), '299');
 
-    // The first split offers both continuations; choosing B's opens B 101.
+    // At A 100, the copied history begins at message 0 in B and C.
+    await dot(100).first().click();
+    await who.waitFor();
+    assert.deepEqual(await picker.locator('option').allTextContents(), ['A · 100 (open)', 'B · 0', 'C · 0']);
+    await picker.selectOption('B.jsonl');
+    assert.match(await who.textContent(), /· 0$/);
+    await act('Close').click();
+
+    // The first split offers both continuations; choosing B's selects B 100.
     await pickB();
     assert.equal(await page.locator('.tlp-route').count(), 2);
-    await page.locator('.tlp-route', { hasText: 'B, C' }).click();
-    assert.match(await who.textContent(), /· 101$/);
+    assert.match(await page.locator('.tlp-route', { hasText: 'A · message' }).textContent(), /^A · message 200 · /);
+    const bRoute = page.locator('.tlp-route', { hasText: 'B, C' });
+    assert.match(await bRoute.textContent(), /^B, C · message 100 — bc 101/);
+    await bRoute.click();
+    assert.match(await who.textContent(), /· 100$/);
     assert.equal(await picker.inputValue(), 'B.jsonl');
     await act('Open').click();
     await page.waitForFunction(() => st.chatId === 'B' && !document.body.classList.contains('tlp-dock-open'));
@@ -138,7 +158,8 @@ try {
 
     // Reopening on B keeps the structure and moves the marker; then back to A.
     await openTimeline();
-    assert.match(await page.locator('.tlp-dot.is-current').getAttribute('aria-label'), /of B/);
+    assert.match(await page.locator('.tlp-dot.is-current').getAttribute('aria-label'), /message 169 of B/);
+    assert.equal(await dot(99, 'B').first().locator('.tlp-num').textContent(), '99');
     await reset();
 
     // All four actions receive B and index 99.
@@ -164,6 +185,16 @@ try {
         await page.evaluate(() => { st.failOpen = false; });
     }
 
+    // The history loader could not reveal the selected message; the warning uses its ID.
+    await reset();
+    await pickB();
+    await page.evaluate(() => { st.omitMessageId = 99; st.warnings.length = 0; });
+    await act('Open').click();
+    await page.waitForFunction(() => st.warnings.length === 1);
+    assert.deepEqual(await page.evaluate(() => st.warnings), ["Couldn't scroll to message 99."]);
+    await page.locator('#tlpDock .tlp-dot').first().waitFor();
+    await page.evaluate(() => { delete st.omitMessageId; });
+
     // A message that changed since it was selected is refused.
     await reset();
     await pickB();
@@ -177,15 +208,17 @@ try {
     files = library();
     files.B.unshift({ mes: 'hello', name: 'Character', is_user: false });
     await reset();
-    await dot(200).first().click();
+    await dot(199).first().click();
+    await who.waitFor();
+    assert.deepEqual(await picker.locator('option').allTextContents(), ['A · 199 (open)', 'B · 100', 'C · 99']);
     await picker.selectOption('B.jsonl');
-    assert.match(await who.textContent(), /· 101$/);
+    assert.match(await who.textContent(), /· 100$/);
 
     // Keyboard, saved-links-only, zoom and both panel modes.
     files = library();
     await reset();
     await page.keyboard.press('Escape');
-    await dot(200).first().focus();
+    await dot(199).first().focus();
     await page.keyboard.press('Enter');
     await who.waitFor();
     await page.locator('.tlp-route').first().focus();
@@ -203,7 +236,7 @@ try {
     await page.getByRole('button', { name: 'Zoom in', exact: true }).click();
     assert.equal(await page.locator('.tlp-board').evaluate(e => e.style.transform), 'scale(1.2)');
     await page.getByRole('button', { name: 'Pop out', exact: true }).click();
-    await dot(200).first().click();
+    await dot(199).first().click();
     await who.waitFor();
     assert.equal(await page.locator('#networkContainer .tlp-route').count(), 2);
     if (process.env.TIMELINE_SCREENSHOT) await page.screenshot({ path: process.env.TIMELINE_SCREENSHOT });
@@ -240,7 +273,7 @@ try {
     // Read only: the only requests were the two reads.
     assert.deepEqual([...new Set(requests)].sort(), ['/api/characters/chats', '/api/chats/get']);
     assert.deepEqual(errors, []);
-    console.log('PASS: B at A 200 reaches all four actions as index 99, failed and stale opens do nothing, greeting offset, keyboard, saved-links view, zoom, dock and pop-out, card switch, 20-file history, reads only');
+    console.log('PASS: zero-based branch and continuation labels, B at A 199 reaches all four actions as index 99, failed and stale opens do nothing, missing-message warning, greeting offset, keyboard, saved-links view, zoom, dock and pop-out, card switch, 20-file history, reads only');
 } finally {
     await browser.close();
     server.close();

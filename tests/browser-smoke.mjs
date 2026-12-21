@@ -19,6 +19,28 @@ try {
  const errors=[]; page.on('pageerror', e=>errors.push(e.message));
  await page.goto(`${baseUrl}/dev/ui-fixture.html`);await page.waitForLoadState('networkidle');
  const dot=page.locator('.tlp-dot').first();await dot.waitFor();
+
+ // SillyTavern's message IDs start at 0 and stay the same on expansion.
+ const greeting = page.getByRole('button', { name: /message 0 of main(,|$)/ });
+ assert.equal(await greeting.locator('.tlp-num').textContent(), '0');
+ await greeting.hover();
+ assert.match(await page.locator('.tlp-hover').textContent(), /^Character · 0 — shared0/);
+ await greeting.click();
+ const who = page.locator('.tlp-bubble > .tlp-who');
+ await who.waitFor();
+ assert.equal(await who.textContent(), 'Character · 0');
+ await page.getByRole('button', { name: 'Expand all', exact: true }).click();
+ await page.locator('.tlp-actions').getByRole('button', { name: 'Close', exact: true }).click();
+ const message15 = page.getByRole('button', { name: /message 15 of main(,|$)/ });
+ assert.equal(await message15.locator('.tlp-num').textContent(), '15');
+ await message15.hover();
+ assert.match(await page.locator('.tlp-hover').textContent(), /^You · 15 — shared15/);
+ await message15.click();
+ await who.waitFor();
+ assert.equal(await who.textContent(), 'You · 15');
+ assert.match(await page.locator('.tlp-bubble-text').textContent(), /^shared15 /);
+ await page.getByRole('button', { name: 'Collapse all', exact: true }).click();
+
  const chatBefore=await page.locator('#sheld').boundingBox();
  const dock=await page.locator('#tlpDock').boundingBox();assert.equal(dock.x+dock.width,1280);assert.equal(dock.y,0);
  const portrait=await page.locator('.tlp-portrait').boundingBox();assert.equal(portrait.width,portrait.height);
@@ -37,5 +59,5 @@ try {
  const stage=await page.locator('.tlp-stage').boundingBox();const side=await page.locator('.tlp-bubble').boundingBox();assert.ok(side.x>=stage.x+stage.width-1);assert.ok(side.height>stage.height*.9);
  if (process.env.TIMELINE_SCREENSHOT) await page.screenshot({path:process.env.TIMELINE_SCREENSHOT});
  await page.setViewportSize({width:390,height:740});await page.waitForTimeout(100);const mobile=await page.locator('.tlp-bubble').boundingBox();assert.ok(mobile.x>=0 && mobile.x+mobile.width<=390);assert.ok(mobile.height<200);
- assert.deepEqual(errors,[]);console.log('PASS: edge dock, unchanged chat, square avatar, double-click expand/collapse, viewer height, hover suppression, 5× current-node focus, optional wheel zoom, popout sidebar, narrow viewport, no page errors');
+ assert.deepEqual(errors,[]);console.log('PASS: zero-based greeting and expanded message labels, hover and selected details, edge dock, unchanged chat, square avatar, double-click expand/collapse, viewer height, hover suppression, 5× current-node focus, optional wheel zoom, popout sidebar, narrow viewport, no page errors');
 } finally {await browser.close(); server.close();}
